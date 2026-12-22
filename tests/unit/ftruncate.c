@@ -1,71 +1,50 @@
-// CMD: setup="/tmp/ft_a" args="2  /tmp/ft_a"  cleanup="2 /tmp/ft_a"
-// CMD: setup="/tmp/ft_b" args="10 /tmp/ft_b"  cleanup="10 /tmp/ft_b"
-// CMD: setup="/tmp/ft_c" args="0  /tmp/ft_c"  cleanup="0 /tmp/ft_c"
-// CMD:                    args="bad_fd /tmp/none"   cleanup=""
-// CMD: setup="/tmp/ft_d" args="negative /tmp/ft_d"  cleanup="/tmp/ft_d"
+// setup="kind"  args="fd length error"  cleanup="kind length error"
+// CMD: setup="write_only" args="42 3 0" cleanup="write_only 3 0"              # shrink
+// CMD: setup="file_rw" args="42 0 0" cleanup="file_rw 0 0"                    # clear
+// CMD: setup="file_rw" args="42 14 0" cleanup="file_rw 14 0"                  # extend
+// CMD: setup="file_rw" args="42 10 0" cleanup="file_rw 10 0"                  # same_size
+// CMD: setup="file_rw" args="42 4294967298 0" cleanup="file_rw 4294967298 0"  # high_bits (LARGE_OFFSET)
+// CMD: setup="file_rw" args="42 -1 22" cleanup="file_rw -1 22"                # negative (EINVAL)
+// CMD: setup="read_only" args="42 1 22" cleanup="read_only 1 22"              # read_only (EINVAL)
+// CMD: setup="pipe_writer" args="42 1 22" cleanup="pipe_writer 1 22"          # pipe (EINVAL)
+// CMD: setup="bad_fd" args="-1 1 9" cleanup="bad_fd 1 9"                      # invalid_fd (EBADF)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <string.h>
-
-#ifdef __wasm__
-WALI_IMPORT("SYS_ftruncate") long wali_syscall_ftruncate(int fd, long long length);
-int wali_ftruncate(int fd, long long length) { return (int)wali_syscall_ftruncate(fd, length); }
-#else
-#include <sys/syscall.h>
-int wali_ftruncate(int fd, long long length) { return syscall(SYS_ftruncate, fd, length); }
-#endif
+#include "io_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <stdlib.h>
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -1;
-    write(fd, "12345", 5);
-    close(fd);
-    return 0;
+    CHECK(argc == 1);
+    enum fixture kind = io_kind(argv[0]);
+    return setup_io(kind, 6);
 }
+
 int test_cleanup(int argc, char **argv) {
-    if (argc == 0) return 0;
-    if (argc == 1) { unlink(argv[0]); return 0; }
-    long expected = atol(argv[0]);
-    const char *path = argv[1];
-    struct stat st;
-    int ok = (stat(path, &st) == 0) && (st.st_size == expected);
-    unlink(path);
-    return ok ? 0 : -1;
+    CHECK(argc == 3);
+    enum fixture kind = io_kind(argv[0]);
+    long long length = ARG(1);
+    int error = ARG(2);
+    if (kind == BAD_FD || kind == PIPE_WRITER) return 0;
+    off_t size = error ? 10 : length;
+    char expected[14] = ORIGINAL;
+    if (size <= sizeof(expected)) return check_file("data", expected, size);
+    int fd = open("data", O_RDONLY);
+    char last = 1;
+    CHECK(fd >= 0 && lseek(fd, 0, SEEK_END) == size);
+    CHECK(pread(fd, &last, 1, size - 1) == 1 && last == 0);
+    return close(fd);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_ftruncate") long do_truncate(int, long long);
+#else
+#define do_truncate(...) syscall(SYS_ftruncate, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *length_str = argv[1];
-    const char *path = argv[2];
-
-    if (!strcmp(length_str, "bad_fd")) {
-        long r = wali_ftruncate(99999, 0);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(length_str, "negative")) {
-        int fd = wali_syscall_open(path, O_RDWR, 0);
-        if (fd < 0) return -1;
-        long r = wali_ftruncate(fd, -1);
-        wali_syscall_close(fd);
-        return (r < 0) ? 0 : -1;
-    }
-
-    long long length = 0;
-    for (const char *p = length_str; *p; p++) {
-        if (*p < '0' || *p > '9') return -1;
-        length = length * 10 + (*p - '0');
-    }
-
-    int fd = wali_syscall_open(path, O_RDWR, 0);
-    if (fd < 0) return -1;
-    long r = wali_ftruncate(fd, length);
-    wali_syscall_close(fd);
-    return (r == 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 4);
+    int fd = ARG(1);
+    long long length = ARG(2);
+    int error = ARG(3);
+    return result(do_truncate(fd, length)) != -error;
 }
+#endif

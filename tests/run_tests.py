@@ -4,7 +4,7 @@ import sys
 import glob
 import argparse
 import shlex
-import re
+import tempfile
 
 try:
     import tomllib
@@ -19,201 +19,110 @@ except ImportError:
 GREEN = '\033[92m'
 RED = '\033[91m'
 RESET = '\033[0m'
-BOLD = '\033[1m'
-
-def parse_env_str(env_str, env_dict):
-    """
-    Parses a string like "KEY=VAL KEY2=VAL2" and updates env_dict.
-    Uses shlex to handle quoted values.
-    """
-    try:
-        parts = shlex.split(env_str)
-        for part in parts:
-            if '=' in part:
-                k, v = part.split('=', 1)
-                env_dict[k] = v
-    except:
-        pass
 
 def parse_runs(source_file):
-    explicit_runs = []
-
-    if not os.path.exists(source_file):
-        return [{'setup': [], 'args': [], 'env': {}}]
-        
-    with open(source_file, 'r') as f:
-        for line in f:
+    runs = []
+    seen = []
+    with open(source_file) as source:
+        for line in source:
             line = line.strip()
-            # Support // CMD: setup=".." args=".." env=".." (or simply "arg" for both)
-            if line.startswith("// CMD:"):
-                parts = shlex.split(line[len("// CMD:"):].strip())
-                cmd = {'setup': [], 'cleanup': [], 'args': [], 'env': {}}
-                for p in parts:
-                    if p.startswith("setup="):
-                        cmd['setup'].extend(shlex.split(p.split("=", 1)[1]))
-                    elif p.startswith("cleanup="):
-                        cmd['cleanup'].extend(shlex.split(p.split("=", 1)[1]))
-                    elif p.startswith("args="):
-                        cmd['args'].extend(shlex.split(p.split("=", 1)[1]))
-                    elif p.startswith("env="):
-                        parse_env_str(p.split("=", 1)[1], cmd['env'])
-                    else:
-                        cmd['setup'].append(p)
-                        cmd['args'].append(p)
-                explicit_runs.append(cmd)
+            if not line.startswith("// CMD:"):
+                continue
+            run = dict(setup=[], cleanup=[], args=[], env={})
+            command = line[len("// CMD:"):].strip()
+            for part in shlex.split(command, comments=True):
+                key, sep, value = part.partition('=')
+                if not sep:
+                    run['setup'].append(part)
+                    run['args'].append(part)
+                elif key in ('setup', 'cleanup', 'args'):
+                    run[key].extend(shlex.split(value))
+                elif key == 'env':
+                    run['env'].update(item.split('=', 1) for item in shlex.split(value))
+                elif key == 'exit':
+                    run['exit'] = [int(code) for code in value.split(',')]
+                    if any(code < 0 or code > 255 for code in run['exit']):
+                        raise ValueError(f"Invalid exit status in {source_file}: {part}")
+                else:
+                    raise ValueError(f"Unknown directive in {source_file}: {part}")
+            if run in seen:
+                raise ValueError(f"Duplicate run in {source_file}: {line}")
+            seen.append(run)
+            runs.append(dict(run, command=command))
+    return runs or [dict(setup=[], cleanup=[], args=[], env={})]
 
-    # Generate combinations
-    final_runs = []
-    
-    # Add explicit runs
-    final_runs.extend(explicit_runs)
-    
-    if not final_runs:
-        return [{'setup': [], 'cleanup': [], 'args': [], 'env': {}}]
-        
-    return final_runs
 
 TEST_TIMEOUT = 20
 
-def run_test_case_execution(base_name, run_config, engine, verbose, run_idx, num_runs):
-    run_args_setup = run_config['setup']
-    run_args_cleanup = run_config.get('cleanup', [])
-    if not run_args_cleanup:
-        run_args_cleanup = run_args_setup
-        
-    run_args_test = run_config['args']
-    run_env = run_config.get('env', {})
 
-    # Paths
-    wasm_file = f"bin/unit/wasm/{base_name}.wasm"
-    native_file = f"bin/unit/elf/{base_name}"
-    
-    if not os.path.exists(wasm_file) or not os.path.exists(native_file):
-        return False, "missing binary"
-
-    # Setup Native Env
-    env = os.environ.copy()
-    env.update(run_env)
-
-    # Hooks
-    hooks_bin = f"bin/unit/elf/{base_name}_hooks"
-    if not os.path.exists(hooks_bin):
-        hooks_bin = None
-        
-    # --- Run Native ---
-    native_returncode = 0
-    native_out = ""
-    
-    native_cmd = [native_file]
-    
-    # Prepend hooks setup
-    if hooks_bin:
-        # hooks_bin setup [setup_args...] -- [cmd... test_args...]
-        native_cmd = [hooks_bin, "setup"] + run_args_setup + ["--"] + native_cmd + run_args_test
-    else:
-        native_cmd = native_cmd + run_args_test
-
+def execute(command, hooks, run, env, cwd):
+    command = [hooks, 'setup', *run['setup'], '--', *command]
     try:
-        native_out = subprocess.check_output(
-            native_cmd,
-            stderr=subprocess.STDOUT,
-            env=env,
-            timeout=TEST_TIMEOUT
-        ).decode('utf-8')
+        result = subprocess.run(command, env=env, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=TEST_TIMEOUT)
+        status = result.returncode
+        output = result.stdout.decode(errors='replace')
     except subprocess.TimeoutExpired:
-        return False, (f"Native timed out after {TEST_TIMEOUT}s", "", "")
-    except subprocess.CalledProcessError as e:
-        native_returncode = e.returncode
-        native_out = e.output.decode('utf-8')
+        status, output = None, f"Timed out after {TEST_TIMEOUT}s"
+    cleanup = [hooks, 'cleanup', *(run['cleanup'] or run['setup'])]
+    try:
+        subprocess.run(cleanup, env=env, cwd=cwd, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, check=True, timeout=TEST_TIMEOUT)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        log = (error.output or b'').decode(errors='replace')
+        return None, f"{output}\nCleanup failed: {error}\n{log}"
+    return status, output
 
-    # Hooks cleanup
-    if hooks_bin:
-        try:
-            # hooks_bin cleanup [cleanup_args...]
-            cleanup_cmd = [hooks_bin, "cleanup"] + run_args_cleanup
-            subprocess.check_output(cleanup_cmd, stderr=subprocess.STDOUT)
-        except subprocess.CalledProcessError as e:
-            cleanup_out = e.output.decode('utf-8', errors='replace')
-            return False, (f"Native cleanup failed (exit code {e.returncode})", native_out + "\n[Cleanup Output]\n" + cleanup_out, "")
-    
-    # --- Run Wasm ---
-    
-    # Generate Env File for WALI
-    env_file_path = f"/tmp/wali_env_{base_name}_{run_idx}.env"
-    with open(env_file_path, "w") as f:
-        for k, v in run_env.items():
-            f.write(f"{k}={v}\n")
-            
-    # Build Engine Command
-    cmd_template = engine.get('command', "../iwasm")
-    if isinstance(cmd_template, str):
-        wasm_cmd_parts = [cmd_template]
-    else:
-        wasm_cmd_parts = list(cmd_template)
 
-    arg_templates = engine.get('args', ["{verbose_arg}", "--env-file={env_file}", "{wasm_file}", "{args}"])
-    verbose_arg = engine.get('verbose_arg', '') if verbose else ''
-    
-    final_args = []
-    has_args_placeholder = False
-    
-    for arg in arg_templates:
-        if "{args}" in arg:
-            has_args_placeholder = True
-            if arg == "{args}":
-                final_args.extend(run_args_test)
+def engine_command(engine, verbose, wasm_file, env_file, args):
+    command = engine.get('command', '../iwasm')
+    command = [command] if isinstance(command, str) else list(command)
+    if '/' in command[0]:
+        command[0] = os.path.abspath(command[0])
+    template = engine.get('args', ['{verbose_arg}', '--env-file={env_file}', '{wasm_file}', '{args}'])
+    for arg in template:
+        if arg == '{args}':
+            command.extend(args)
         else:
-             val = arg.replace("{verbose_arg}", verbose_arg)
-             val = val.replace("{env_file}", env_file_path)
-             val = val.replace("{wasm_file}", wasm_file)
-             if val: 
-                 final_args.append(val)
-    
-    if not has_args_placeholder:
-        final_args.extend(run_args_test)
-        
-    iwasm_cmd = wasm_cmd_parts + final_args
-    
-    if hooks_bin:
-        iwasm_cmd = [hooks_bin, "setup"] + run_args_setup + ["--"] + iwasm_cmd
+            value = arg.replace('{verbose_arg}', engine.get('verbose_arg', '') if verbose else '')
+            value = value.replace('{env_file}', env_file).replace('{wasm_file}', wasm_file)
+            if value:
+                command.append(value)
+    if '{args}' not in template:
+        command.extend(args)
+    return command
 
-    wasm_returncode = 0
-    wasm_out = ""
-    try:
-        wasm_out = subprocess.check_output(
-            iwasm_cmd,
-            stderr=subprocess.STDOUT,
-            env=env,
-            timeout=TEST_TIMEOUT
-        ).decode('utf-8')
-    except subprocess.TimeoutExpired:
-        return False, (f"Wasm timed out after {TEST_TIMEOUT}s", native_out, "")
-    except subprocess.CalledProcessError as e:
-        wasm_returncode = e.returncode
-        wasm_out = e.output.decode('utf-8')
 
-    if hooks_bin:
-        try:
-             cleanup_cmd = [hooks_bin, "cleanup"] + run_args_cleanup
-             subprocess.check_output(cleanup_cmd, stderr=subprocess.STDOUT)
-        except subprocess.CalledProcessError as e:
-            cleanup_out = e.output.decode('utf-8', errors='replace')
-            return False, (f"Wasm cleanup failed (exit code {e.returncode})", native_out, wasm_out + "\n[Cleanup Output]\n" + cleanup_out)
-            
-    # Cleanup env file
-    if os.path.exists(env_file_path):
-        os.remove(env_file_path)
+def run_test_case_execution(base_name, run, engine, verbose):
+    wasm = os.path.abspath(f"bin/unit/wasm/{base_name}.wasm")
+    native = os.path.abspath(f"bin/unit/elf/{base_name}")
+    hooks = native + "_hooks"
+    for path in (wasm, native, hooks):
+        if not os.path.isfile(path):
+            return False, f"Missing binary {path}"
 
-    # --- Compare ---
-    failure_reason = ""
-    
-    if native_returncode != wasm_returncode:
-        failure_reason = f"Return codes differ (Native: {native_returncode}, Wasm: {wasm_returncode})"
+    env = {**os.environ, **run['env']}
+    with tempfile.TemporaryDirectory(prefix='wali-') as tmp:
+        env_file = os.path.join(tmp, 'env')
+        with open(env_file, 'w') as f:
+            for key, value in run['env'].items():
+                f.write(f"{key}={value}\n")
+        wasm_cmd = engine_command(engine, verbose, wasm, env_file, run['args'])
+        results = []
+        for target, cmd in [('native', [native, *run['args']]), ('wasm', wasm_cmd)]:
+            cwd = os.path.join(tmp, target)
+            os.mkdir(cwd)
+            results.append(execute(cmd, hooks, run, env, cwd))
 
-    if not failure_reason:
-        return True, (native_out, wasm_out)
-    else:
-        return False, (failure_reason, native_out, wasm_out)
+    (native_status, native_out), (wasm_status, wasm_out) = results
+    expected = run.get('exit', [0])
+    if native_status != wasm_status or native_status not in expected:
+        reason = f"Expected matching exit codes in {expected}, got native {native_status}, Wasm {wasm_status}"
+        return False, (reason, native_out, wasm_out)
+    if verbose and (native_out or wasm_out):
+        print(f"\n{base_name} {run['args']}\n{native_out}{wasm_out}")
+    return True, (native_out, wasm_out)
+
 
 def run_test_suite(test_path, engines, verbose):
     base_name = os.path.basename(test_path).replace(".c", "")
@@ -230,11 +139,11 @@ def run_test_suite(test_path, engines, verbose):
         failed_runs = []
         passed_count = 0
         for i, run_args in enumerate(runs):
-            success, result_data = run_test_case_execution(base_name, run_args, engine, verbose, i, len(runs))
+            success, result_data = run_test_case_execution(base_name, run_args, engine, verbose)
             if success:
                 passed_count += 1
             else:
-                failed_runs.append((i, run_args, result_data))
+                failed_runs.append((i, run_args.get('command', ''), result_data))
         suite_results[engine['name']] = (passed_count, failed_runs)
 
     # Check aggregate

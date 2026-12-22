@@ -1,35 +1,31 @@
-// CMD: args="cwd ."
-// CMD: args="root /"
-// CMD: args="tmp /tmp"
-// CMD: args="missing /tmp/statfs_no_such_path"
+// args="path error"
+// CMD: args="dir/empty 0"        # directory
+// CMD: args="dir/link 0"         # follow
+// CMD: args="/proc/self 0"       # proc
+// CMD: args="'' 2"               # empty (ENOENT)
+// CMD: args="absent 2"           # missing (ENOENT)
+// CMD: args="dir/dangling 2"     # dangling (ENOENT)
+// CMD: args="dir/loop 40"        # loop (ELOOP)
+// CMD: args="dir/file/child 20"  # component (ENOTDIR)
+// CMD: args="dir 14"             # null_out (EFAULT)
 
-#include "wali_start.c"
+#include "path_fixture.h"
 #include <sys/statfs.h>
-#include <string.h>
 
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_statfs")))
-long __imported_wali_statfs(const char *path, struct statfs *buf);
-int wali_statfs(const char *p, struct statfs *b) { return (int)__imported_wali_statfs(p, b); }
+WALI_IMPORT("SYS_statfs") long query(const char *, struct statfs *);
 #else
-#include <sys/syscall.h>
-int wali_statfs(const char *p, struct statfs *b) { return syscall(SYS_statfs, p, b); }
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define query(...) syscall(SYS_statfs, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    struct statfs st;
-    long r = wali_statfs(path, &st);
-    if (!strcmp(mode, "missing")) return (r < 0) ? 0 : -1;
-    if (r != 0) return -1;
-    return (st.f_type != 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 3);
+    const char *path = argv[1];
+    int error = ARG(2);
+    struct statfs st = {.f_type = 123};
+    CHECK(result(query(path, error == EFAULT ? NULL : &st)) == -error);
+    if (error) return st.f_type != 123;
+    CHECK(st.f_type && st.f_bsize > 0 && st.f_namelen > 0);
+    CHECK(st.f_bavail <= st.f_bfree && st.f_bfree <= st.f_blocks);
+    return path[0] == '/' && st.f_type != 0x9fa0; // PROC_SUPER_MAGIC
 }

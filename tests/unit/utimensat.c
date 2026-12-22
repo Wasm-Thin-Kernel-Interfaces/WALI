@@ -1,81 +1,51 @@
-// CMD: setup="/tmp/uts_a"  args="set       1000 2000 /tmp/uts_a"  cleanup="atime:1000 mtime:2000 /tmp/uts_a"
-// CMD: setup="/tmp/uts_b"  args="set       50   60   /tmp/uts_b"  cleanup="atime:50 mtime:60 /tmp/uts_b"
-// CMD:                      args="missing   0    0    /tmp/uts_no" cleanup=""
+// args="fd path flags atime_ns mtime_ns error"  cleanup="flags atime_ns mtime_ns error"
+// CMD: args="42 file 0 1 999999999 0" cleanup="0 1 999999999 0"        # precision (DIR_FD)
+// CMD: args="-100 dir/file 0 0 0 0" cleanup="0 0 0 0"                  # epoch (AT_FDCWD)
+// CMD: args="42 file 0 1073741822 123 0" cleanup="0 1073741822 123 0"  # omit_atime (DIR_FD, UTIME_OMIT)
+// CMD: args="42 file 0 456 1073741822 0" cleanup="0 456 1073741822 0"  # omit_mtime (DIR_FD, UTIME_OMIT)
+// CMD: args="42 link 0 1 2 0" cleanup="0 1 2 0"                        # follow (DIR_FD)
+// CMD: args="42 link 256 1 2 0" cleanup="256 1 2 0"                    # nofollow (DIR_FD, AT_SYMLINK_NOFOLLOW)
+// CMD: args="42 file 0 -1 0 22" cleanup="0 -1 0 22"                    # bad_atime (DIR_FD, EINVAL)
+// CMD: args="42 file 0 0 1000000000 22" cleanup="0 0 1000000000 22"    # bad_mtime (DIR_FD, EINVAL)
+// CMD: args="42 file -1 0 0 22" cleanup="-1 0 0 22"                    # bad_flags (DIR_FD, EINVAL)
+// CMD: args="42 absent 0 0 0 2" cleanup="0 0 0 2"                      # missing (DIR_FD, ENOENT)
+// CMD: args="-1 file 0 0 0 9" cleanup="0 0 0 9"                        # bad_fd (EBADF)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <time.h>
-#include <string.h>
-
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_utimensat")))
-long __imported_wali_utimensat(int dirfd, const char *pathname, const struct timespec *times, int flags);
-int wali_utimensat(int d, const char *p, const struct timespec *t, int f) {
-    return (int)__imported_wali_utimensat(d, p, t, f);
-}
-#else
-#include <sys/syscall.h>
-int wali_utimensat(int d, const char *p, const struct timespec *t, int f) {
-    return syscall(SYS_utimensat, d, p, t, f);
-}
-#endif
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <sys/stat.h>
-#include <stdlib.h>
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT, 0644);
-    if (fd >= 0) close(fd);
+int test_cleanup(int argc, char **argv) {
+    CHECK(argc == 4);
+    int flags = ARG(0);
+    long atime_ns = ARG(1);
+    long mtime_ns = ARG(2);
+    int error = ARG(3);
+    struct stat st;
+    int link = flags == AT_SYMLINK_NOFOLLOW;
+    CHECK(lstat(link ? "dir/link" : "dir/file", &st) == 0);
+    if (error || atime_ns == UTIME_OMIT) CHECK(st.st_atime == 100);
+    else CHECK(st.st_atime == 0 && st.st_atim.tv_nsec == atime_ns);
+    if (error || mtime_ns == UTIME_OMIT) CHECK(st.st_mtime == 200);
+    else CHECK(st.st_mtime == 2000 && st.st_mtim.tv_nsec == mtime_ns);
+    if (link) CHECK(stat("dir/file", &st) == 0 && st.st_mtime == 200);
     return 0;
 }
-int test_cleanup(int argc, char **argv) {
-    if (argc == 0) return 0;
-    if (argc == 1) { unlink(argv[0]); return 0; }
-    // Verify atime/mtime then unlink. Args layout: "atime:<sec> mtime:<sec> path".
-    long want_atime = -1, want_mtime = -1;
-    const char *path = NULL;
-    for (int i = 0; i < argc; i++) {
-        if (!strncmp(argv[i], "atime:", 6)) want_atime = atol(argv[i] + 6);
-        else if (!strncmp(argv[i], "mtime:", 6)) want_mtime = atol(argv[i] + 6);
-        else path = argv[i];
-    }
-    if (!path) return -1;
-    struct stat st;
-    int ok = (stat(path, &st) == 0)
-          && (want_atime < 0 || st.st_atime == want_atime)
-          && (want_mtime < 0 || st.st_mtime == want_mtime);
-    unlink(path);
-    return ok ? 0 : -1;
-}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_utimensat") long do_utimensat(int, const char *, const struct timespec *, int);
+#else
+#define do_utimensat(...) syscall(SYS_utimensat, __VA_ARGS__)
 #endif
 
-static long parse_long(const char *s) {
-    long v = 0;
-    for (; *s >= '0' && *s <= '9'; s++) v = v * 10 + (*s - '0');
-    return v;
-}
-
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 5) return -1;
-    const char *mode = argv[1];
-    long atime = parse_long(argv[2]);
-    long mtime = parse_long(argv[3]);
-    const char *path = argv[4];
-
-    if (!strcmp(mode, "missing")) {
-        long r = wali_utimensat(AT_FDCWD, path, NULL, 0);
-        return (r < 0) ? 0 : -1;
-    }
-
-    struct timespec ts[2];
-    ts[0].tv_sec = atime; ts[0].tv_nsec = 0;
-    ts[1].tv_sec = mtime; ts[1].tv_nsec = 0;
-    long r = wali_utimensat(AT_FDCWD, path, ts, 0);
-    return (r == 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 7);
+    int fd = ARG(1);
+    const char *path = argv[2];
+    int flags = ARG(3);
+    long atime_ns = ARG(4);
+    long mtime_ns = ARG(5);
+    int error = ARG(6);
+    struct timespec ts[] = {{0, atime_ns}, {2000, mtime_ns}};
+    return result(do_utimensat(fd, path, ts, flags)) != -error;
 }
+#endif

@@ -1,88 +1,49 @@
-// CMD: args="ok"
-// CMD: args="not_connected"
-// CMD: args="bad_fd"
+// setup="fd"  args="fd capacity error"
+// CMD: setup="47" args="47 16 0"    # client (CLIENT)
+// CMD: setup="48" args="48 16 0"    # server (SERVER)
+// CMD: setup="47" args="47 2 0"     # truncate (CLIENT)
+// CMD: setup="48" args="48 0 0"     # length_only (SERVER)
+// CMD: setup="49" args="49 16 0"    # local_pair (PAIR)
+// CMD: setup="45" args="45 16 88"   # regular (REGULAR, ENOTSOCK)
+// CMD: setup="-1" args="-1 16 9"    # invalid_fd (EBADF)
+// CMD: setup="42" args="42 16 107"  # not_connected (TCP, ENOTCONN)
+// CMD: setup="46" args="46 16 107"  # listener (LISTENER, ENOTCONN)
 
-#include "wali_start.c"
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_getpeername")))
-long __imported_wali_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
-int wali_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen) { return (int)__imported_wali_getpeername(sockfd, addr, addrlen); }
-#else
-#include <sys/syscall.h>
-int wali_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen) { return syscall(SYS_getpeername, sockfd, addr, addrlen); }
-#endif
+#include "socket_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    if (!strcmp(mode, "bad_fd")) {
-        struct sockaddr_in peer;
-        socklen_t plen = sizeof(peer);
-        long r = wali_getpeername(99999, (struct sockaddr*)&peer, &plen);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "not_connected")) {
-        // Fresh, unconnected socket → ENOTCONN.
-        int s = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        if (s < 0) return -1;
-        struct sockaddr_in peer;
-        socklen_t plen = sizeof(peer);
-        long r = wali_getpeername(s, (struct sockaddr*)&peer, &plen);
-        wali_syscall_close(s);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "ok")) {
-        int lsock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        if (lsock < 0) return -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int source_fd = ARG(0);
+    if (source_fd == PAIR) return setup_pair(SOCK_STREAM);
+    if (source_fd == CLIENT || source_fd == SERVER || source_fd == LISTENER) {
+        CHECK(setup_listener(1, 1) == 0);
+        int fd = source_fd == CLIENT ? SERVER : CLIENT;
         struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        if (wali_syscall_bind(lsock, &addr, sizeof(addr)) != 0) goto fail;
-        if (wali_syscall_listen(lsock, 1) != 0) goto fail;
-        socklen_t alen = sizeof(addr);
-        if (wali_syscall_getsockname(lsock, &addr, &alen) != 0) goto fail;
-
-        int pid = wali_syscall_fork();
-        if (pid < 0) goto fail;
-        if (pid == 0) {
-            wali_syscall_close(lsock);
-            int csock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-            if (csock < 0) wali_syscall_exit(1);
-            if (wali_syscall_connect(csock, &addr, sizeof(addr)) != 0) wali_syscall_exit(1);
-            wali_syscall_close(csock);
-            wali_syscall_exit(0);
-        }
-        struct sockaddr_in client;
-        socklen_t clen = sizeof(client);
-        int asock = wali_syscall_accept(lsock, &client, &clen);
-        int status;
-        wali_syscall_wait4(pid, &status, 0, 0);
-        if (asock < 0) goto fail;
-
-        struct sockaddr_in peer;
-        socklen_t plen = sizeof(peer);
-        long r = wali_getpeername(asock, (struct sockaddr*)&peer, &plen);
-        int peer_ok = (r == 0) && (peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) && (peer.sin_family == AF_INET);
-        wali_syscall_close(asock);
-        wali_syscall_close(lsock);
-        return peer_ok ? 0 : -1;
-fail:
-        wali_syscall_close(lsock);
-        return -1;
+        socklen_t len = sizeof(addr);
+        CHECK(getsockname(fd, (void *)&addr, &len) == 0);
+        set_numeric_arg(ntohs(addr.sin_port));
+        return 0;
     }
-    return -1;
+    return setup_sockets();
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc >= 4);
+    int fd = ARG(1);
+    int capacity = ARG(2);
+    int error = ARG(3);
+    struct sockaddr_in addr;
+    memset(&addr, 0x55, sizeof(addr));
+    socklen_t len = capacity;
+    CHECK(result(peer_name(fd, &addr, &len)) == -error);
+    if (error) return 0;
+    int local = fd == LOCAL || fd == PAIR;
+    CHECK(len == (local ? sizeof(sa_family_t) : sizeof(addr)));
+    if (capacity >= 2) CHECK(addr.sin_family == (local ? AF_UNIX : AF_INET));
+    for (size_t i = capacity; i < sizeof(addr); i++) CHECK(((char *)&addr)[i] == 0x55);
+    if (local || capacity < sizeof(addr)) return 0;
+    CHECK(argc == 5 && ntohs(addr.sin_port) == numeric_arg(argv[4]));
+    return addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK);
+}
+#endif

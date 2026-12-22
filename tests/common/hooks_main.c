@@ -2,6 +2,8 @@
 #include <string.h>
 #include <unistd.h>
 
+char *test_arg;
+
 // Defined in unit/<name>.c or defaulted here
 __attribute__((weak)) int test_setup(int argc, char **argv) { return 0; }
 __attribute__((weak)) int test_cleanup(int argc, char **argv) { return 0; }
@@ -37,14 +39,20 @@ int main(int argc, char **argv) {
         int ret = test_setup(setup_argc, setup_argv);
         if (ret != 0) {
             fprintf(stderr, "test_setup failed with %d\n", ret);
-            return ret;
+            return 125;
         }
         
         // If a command is provided (after --), exec it
         if (sep_index != -1 && sep_index + 1 < argc) {
-            execvp(argv[sep_index+1], &argv[sep_index+1]);
+            char **cmd = argv + sep_index + 1;
+            int count = argc - sep_index - 1;
+            char *args[count + 2];
+            memcpy(args, cmd, count * sizeof(*args));
+            args[count] = test_arg;
+            args[count + 1] = NULL;
+            execvp(args[0], args);
             perror("execvp setup wrapper");
-            return 1;
+            return 126;
         }
         return 0;
     } 

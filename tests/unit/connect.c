@@ -1,70 +1,51 @@
-// CMD: args="ok"
-// CMD: args="refused"
-// CMD: args="wrong_family"
+// setup="fd error"  args="fd family size error"
+// CMD: setup="42 0" args="42 2 16 0"      # loopback (TCP, AF_INET)
+// CMD: setup="42 111" args="42 2 16 111"  # refused (TCP, AF_INET, ECONNREFUSED)
+// CMD: setup="47 106" args="47 2 16 106"  # connected (CLIENT, AF_INET, EISCONN)
+// CMD: setup="42 22" args="42 2 2 22"     # short_addr (TCP, AF_INET, EINVAL)
+// CMD: setup="42 97" args="42 10 16 97"   # family (TCP, AF_INET6, EAFNOSUPPORT)
+// CMD: setup="44 2" args="44 1 10 2"      # missing (LOCAL, AF_UNIX, ENOENT)
+// CMD: setup="45 88" args="45 2 16 88"    # regular (REGULAR, AF_INET, ENOTSOCK)
+// CMD: setup="-1 9" args="-1 2 16 9"      # invalid_fd (AF_INET, EBADF)
 
-#include "wali_start.c"
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <string.h>
+#include "socket_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    if (!strcmp(mode, "ok")) {
-        // Bring up a listener, capture port, connect to it.
-        int lsock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        TEST_ASSERT(lsock >= 0);
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        TEST_ASSERT_EQ(wali_syscall_bind(lsock, &addr, sizeof(addr)), 0);
-        TEST_ASSERT_EQ(wali_syscall_listen(lsock, 1), 0);
-        socklen_t alen = sizeof(addr);
-        TEST_ASSERT_EQ(wali_syscall_getsockname(lsock, &addr, &alen), 0);
-
-        int csock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        TEST_ASSERT(csock >= 0);
-        long r = wali_syscall_connect(csock, &addr, sizeof(addr));
-        wali_syscall_close(csock);
-        wali_syscall_close(lsock);
-        return (r == 0) ? 0 : -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 2);
+    int fd = ARG(0);
+    int error = ARG(1);
+    CHECK(setup_sockets() == 0);
+    if (fd != TCP && fd != CLIENT) return 0;
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(addr);
+    if (error == ECONNREFUSED) {
+        // Reserve the port without listening. No other process can claim it.
+        CHECK(inherit_fd(socket(AF_INET, SOCK_STREAM, 0), LISTENER) == 0);
+        CHECK(bind(LISTENER, (void *)&addr, len) == 0);
+    } else {
+        CHECK(setup_listener(fd == CLIENT, 0) == 0);
     }
-
-    if (!strcmp(mode, "refused")) {
-        // No listener on port 1 → ECONNREFUSED.
-        int csock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        TEST_ASSERT(csock >= 0);
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = htons(1);
-        long r = wali_syscall_connect(csock, &addr, sizeof(addr));
-        wali_syscall_close(csock);
-        return (r < 0) ? 0 : -1;
-    }
-
-    if (!strcmp(mode, "wrong_family")) {
-        int csock = wali_syscall_socket(AF_INET, SOCK_STREAM, 0);
-        TEST_ASSERT(csock >= 0);
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET6;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = htons(1);
-        long r = wali_syscall_connect(csock, &addr, sizeof(addr));
-        wali_syscall_close(csock);
-        return (r < 0) ? 0 : -1;
-    }
-
-    return -1;
+    CHECK(getsockname(LISTENER, (void *)&addr, &len) == 0);
+    set_numeric_arg(ntohs(addr.sin_port));
+    return 0;
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc >= 5);
+    int fd = ARG(1);
+    int family = ARG(2);
+    int size = ARG(3);
+    int error = ARG(4);
+    struct sockaddr_in addr = {.sin_family = family, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_un local = {.sun_family = AF_UNIX, .sun_path = "missing"};
+    if (fd == TCP || fd == CLIENT) {
+        CHECK(argc == 6);
+        int port = numeric_arg(argv[5]);
+        CHECK(port > 0 && port <= 65535);
+        addr.sin_port = htons(port);
+    }
+    void *dest = family == AF_UNIX ? (void *)&local : (void *)&addr;
+    return result(wali_syscall_connect(fd, dest, size)) != -error;
+}
+#endif

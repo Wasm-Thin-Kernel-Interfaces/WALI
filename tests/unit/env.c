@@ -1,29 +1,21 @@
-// CMD: env="TEST_VAR=hello"     args="TEST_VAR hello"
-// CMD: env="TEST_VAR=world"     args="TEST_VAR world"
-// CMD: env="A=foo B=bar"        args="A foo"
-// CMD: env="A=foo B=bar"        args="B bar"
-// CMD: env="EMPTY="             args="EMPTY ___EMPTY___"
-// CMD:                           args="UNSET_VAR ___MISSING___"
+// CMD: env="WALI_TEST_KEY=hello" args="WALI_TEST_KEY hello"
+// CMD: env="A=first B=second C=last" args="A first B second C last"
+// CMD: env="WALI_TEST_KEY='  a b  '" args="WALI_TEST_KEY '  a b  '"
+// CMD: env="WALI_TEST_KEY=a=b=c" args="WALI_TEST_KEY a=b=c"
+// CMD: env="WALI_TEST_KEY=" args="WALI_TEST_KEY ''"
+// CMD: env="WALI_TEST_KEY_LONG=long WALI_TEST_KEY=short" args="WALI_TEST_KEY short WALI_TEST_KEY_LONG long"
+// CMD: env="WALI_TEST_KEY=café" args="WALI_TEST_KEY café"
+// CMD: env="WALI_TEST_KEY=value" args="wali_test_key ___MISSING___"
 
-#include "wali_start.c"
-#include <stdlib.h>
-#include <string.h>
+#include "test_args.h"
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    test_init_env();
-    if (argc < 3) return -1;
-    const char *name = argv[1];
-    const char *expected = argv[2];
-
-    char *val = getenv(name);
-
-    if (!strcmp(expected, "___MISSING___")) {
-        return (val == NULL) ? 0 : -1;
+    CHECK(!test_init_args() && argc >= 3 && argc % 2 == 1);
+    CHECK(!test_init_env());
+    for (int i = 1; i < argc; i += 2) {
+        const char *value = getenv(argv[i]);
+        if (!strcmp(argv[i + 1], "___MISSING___")) CHECK(!value);
+        else CHECK(value && !strcmp(value, argv[i + 1]));
     }
-    if (!strcmp(expected, "___EMPTY___")) {
-        return (val != NULL && val[0] == '\0') ? 0 : -1;
-    }
-    if (!val) return -1;
-    return strcmp(val, expected) == 0 ? 0 : -1;
+    return 0;
 }

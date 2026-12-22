@@ -55,7 +55,7 @@ WALI_IMPORT("SYS_getsockname") long wali_syscall_getsockname(int sockfd, void *a
 
 // Process
 WALI_IMPORT("SYS_fork") long wali_syscall_fork(void);
-WALI_IMPORT("SYS_exit") void wali_syscall_exit(int status);
+WALI_IMPORT("SYS_exit") long wali_syscall_exit(int status);
 WALI_IMPORT("SYS_wait4") long wali_syscall_wait4(int pid, int *status, int options, void *rusage);
 // WALI_IMPORT("SYS_brk") long wali_syscall_brk(void *addr); // Locals
 
@@ -87,6 +87,7 @@ static inline long wali_syscall_mkdir(const char *pathname, int mode) {
     return syscall(SYS_mkdirat, AT_FDCWD, pathname, mode);
 #endif
 }
+static inline long wali_syscall_unlink(const char *path) { return syscall(SYS_unlinkat, AT_FDCWD, path, 0); }
 static inline long wali_syscall_rmdir(const char *pathname) {
 #ifdef SYS_rmdir
     return syscall(SYS_rmdir, pathname);
@@ -98,6 +99,7 @@ static inline long wali_syscall_chdir(const char *pathname) { return syscall(SYS
 static inline long wali_syscall_getcwd(char *buf, unsigned long size) { return syscall(SYS_getcwd, buf, size); }
 static inline long wali_syscall_write(int fd, const void *buf, size_t count) { return syscall(SYS_write, fd, buf, count); }
 static inline long wali_syscall_read(int fd, void *buf, size_t count) { return syscall(SYS_read, fd, buf, count); }
+static inline long wali_syscall_lseek(int fd, long offset, int whence) { return syscall(SYS_lseek, fd, offset, whence); }
 static inline long wali_syscall_close(int fd) { return syscall(SYS_close, fd); }
 static inline long wali_syscall_open(const char *pathname, int flags, int mode) {
 #ifdef SYS_open

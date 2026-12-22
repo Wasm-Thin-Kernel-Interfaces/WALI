@@ -188,15 +188,19 @@ static int test_init_env(void) {
 
 static int test_init_args(void) {
   int c = __imported_wali_cl_get_argc();
-  if (c > 256) {
+  if (c < 1 || c > 256) {
     return 1;
   }
   for (int i = 0; i < c; i++) {
     int arg_len = __imported_wali_cl_get_argv_len(i);
-    if (arg_len >= 1024) {
+    if (arg_len < 0 || arg_len >= 1024) {
       return 1;
     }
-    __imported_wali_cl_copy_argv(wasm_args[i], i);
+    wasm_args[i][arg_len] = 1;
+    if (__imported_wali_cl_copy_argv(wasm_args[i], i) != 0 ||
+        wasm_args[i][arg_len] != 0 || strlen(wasm_args[i]) != (size_t)arg_len) {
+      return 1;
+    }
     wasm_argv_ptrs[i] = wasm_args[i];
   }
   argc = c;

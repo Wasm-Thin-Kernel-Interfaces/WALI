@@ -1,56 +1,38 @@
-// CMD: args="ok"
-// CMD: args="zero"
-// CMD: args="bad_fd"
-// CMD: args="rdonly_fd"
-// CMD: args="closed_fd"
+// setup="kind position"  args="fd count expected"  cleanup="contents size"
+// CMD: setup="write_only 0" args="42 2 2" cleanup="AB23456789 10"       # prefix
+// CMD: setup="file_rw 3" args="42 4 4" cleanup="'012AB\0D789' 10"       # binary
+// CMD: setup="file_rw 9" args="42 2 2" cleanup="012345678AB 11"         # extend
+// CMD: setup="append 2" args="42 2 2" cleanup="0123456789AB 12"         # append
+// CMD: setup="file_rw 12" args="42 1 1" cleanup="'0123456789\0\0A' 13"  # hole
+// CMD: setup="file_rw 15" args="42 0 0" cleanup="0123456789 10"         # zero_past
+// CMD: setup="read_only 0" args="42 1 -9" cleanup="0123456789 10"       # read_only (-EBADF)
+// CMD: setup="bad_fd 0" args="-1 1 -9" cleanup="- 0"                    # invalid_fd (-EBADF)
+// CMD: setup="full 0" args="42 2 -28" cleanup="- 0"                     # no_space (-ENOSPC)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#define TMP_PATH "/tmp/wali_write_test"
+#include "io_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    int fd = open(TMP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
-    return 0;
+    CHECK(argc == 2);
+    enum fixture kind = io_kind(argv[0]);
+    int position = ARG(1);
+    return setup_io(kind, position);
 }
+
 int test_cleanup(int argc, char **argv) {
-    unlink(TMP_PATH);
-    return 0;
+    CHECK(argc == 2);
+    char *contents = optional_arg(argv[0]);
+    size_t size = ARG(1);
+    if (!contents) return 0;
+    CHECK(decode_bytes(contents) == size);
+    return check_file("data", contents, size);
+}
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 4);
+    int fd = ARG(1);
+    int count = ARG(2);
+    int expected = ARG(3);
+    return result(wali_syscall_write(fd, "AB\0D", count)) != expected;
 }
 #endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    if (!strcmp(mode, "bad_fd")) {
-        long r = wali_syscall_write(99999, "X", 1);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int flags = !strcmp(mode, "rdonly_fd") ? O_RDONLY : O_WRONLY;
-    int fd = wali_syscall_open(TMP_PATH, flags, 0);
-    if (fd < 0) return -1;
-
-    int ret = -1;
-    if (!strcmp(mode, "ok")) {
-        long r = wali_syscall_write(fd, "HELLO", 5);
-        ret = (r == 5) ? 0 : -1;
-    } else if (!strcmp(mode, "zero")) {
-        long r = wali_syscall_write(fd, "X", 0);
-        ret = (r == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "rdonly_fd")) {
-        long r = wali_syscall_write(fd, "X", 1);
-        ret = (r < 0) ? 0 : -1;
-    } else if (!strcmp(mode, "closed_fd")) {
-        wali_syscall_close(fd);
-        long r = wali_syscall_write(fd, "X", 1);
-        return (r < 0) ? 0 : -1;
-    }
-
-    wali_syscall_close(fd);
-    return ret;
-}

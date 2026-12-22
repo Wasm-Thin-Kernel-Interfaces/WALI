@@ -1,52 +1,34 @@
-// CMD: setup="/tmp/fchown_a"  args="ok      /tmp/fchown_a   -1 -1"  cleanup="/tmp/fchown_a"
-// CMD: setup="/tmp/fchown_b"  args="ok      /tmp/fchown_b   -1  0"  cleanup="/tmp/fchown_b"
-// CMD: setup="/tmp/fchown_c"  args="ok      /tmp/fchown_c    0 -1"  cleanup="/tmp/fchown_c"
-// CMD:                         args="bad_fd  /tmp/none       -1 -1"  cleanup=""
-// CMD:                         args="negative /tmp/none      -1 -1"  cleanup=""
+// setup="uid gid"  args="fd uid gid error"
+// CMD: setup="-1 -1" args="42 -1 -1 0"  # read_only (FILE_FD, KEEP)
+// CMD: setup="0 -1" args="42 0 -1 0"    # owner (FILE_FD, ROOT_ID, KEEP)
+// CMD: setup="-1 0" args="42 -1 0 0"    # group (FILE_FD, KEEP, ROOT_ID)
+// CMD: setup="-1 -1" args="43 -1 -1 0"  # directory (DIR_FD, KEEP)
+// CMD: setup="-1 -1" args="45 -1 -1 0"  # unlinked (DELETED_FD, KEEP)
+// CMD: setup="-1 -1" args="46 -1 -1 0"  # pipe (PIPE_FD, KEEP)
+// CMD: setup="-1 -1" args="44 -1 -1 9"  # path_only (PATH_FD, KEEP, EBADF)
+// CMD: setup="-1 -1" args="-1 -1 -1 9"  # invalid (KEEP, EBADF)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "ownership.h"
 
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) close(fd);
-    return 0;
+    CHECK(argc == 2);
+    int uid = ARG(0);
+    int gid = ARG(1);
+    return setup_owner(uid, gid);
 }
+
 int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
+    return check_owner();
+}
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 6);
+    int fd = ARG(1);
+    int uid = ARG(2);
+    int gid = ARG(3);
+    int error = ARG(4);
+    long r = result(wali_syscall_fchown(fd, uid, gid));
+    return r != -expected_error(error);
 }
 #endif
-
-static int parse_int(const char *s) {
-    int sign = 1;
-    if (*s == '-') { sign = -1; s++; }
-    int v = 0;
-    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
-    return sign * v;
-}
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 5) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-    int uid = parse_int(argv[3]);
-    int gid = parse_int(argv[4]);
-
-    int fd;
-    if (!strcmp(mode, "bad_fd"))        fd = 99999;
-    else if (!strcmp(mode, "negative")) fd = -1;
-    else if (!strcmp(mode, "ok")) {
-        fd = wali_syscall_open(path, O_RDONLY, 0);
-        if (fd < 0) return -1;
-    } else return -1;
-
-    long r = wali_syscall_fchown(fd, uid, gid);
-    if (!strcmp(mode, "ok")) wali_syscall_close(fd);
-    return (r == 0) ? 0 : 1;
-}

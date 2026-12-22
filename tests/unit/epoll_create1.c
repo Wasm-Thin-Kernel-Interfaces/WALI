@@ -1,38 +1,25 @@
-// CMD: args="zero"
-// CMD: args="cloexec"
-// CMD: args="invalid"
+// args="flags expected"
+// CMD: args="0 0"         # defaults
+// CMD: args="524288 1"    # cloexec (EPOLL_CLOEXEC, FD_CLOEXEC)
+// CMD: args="2048 -22"    # nonblocking (O_NONBLOCK, -EINVAL)
+// CMD: args="526336 -22"  # mixed (EPOLL_CLOEXEC|O_NONBLOCK, -EINVAL)
+// CMD: args="1 -22"       # legacy_size (-EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/epoll.h>
-#include <string.h>
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
 
 #ifdef __wasm__
-WALI_IMPORT("SYS_epoll_create1") long wali_syscall_epoll_create1(int flags);
-int wali_epoll_create1(int flags) { return (int)wali_syscall_epoll_create1(flags); }
+WALI_IMPORT("SYS_epoll_create1") long create(int);
 #else
-#include <sys/syscall.h>
-int wali_epoll_create1(int flags) { return syscall(SYS_epoll_create1, flags); }
+#define create(flags) syscall(SYS_epoll_create1, flags)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "zero";
-
-    int flags;
-    int expect_ok = 1;
-    if (!strcmp(mode, "zero"))         flags = 0;
-    else if (!strcmp(mode, "cloexec")) flags = EPOLL_CLOEXEC;
-    else if (!strcmp(mode, "invalid")) { flags = 0xDEADBEEF; expect_ok = 0; }
-    else return -1;
-
-    int r = wali_epoll_create1(flags);
-    int success = (r >= 0);
-    if (success != expect_ok) return -1;
-    if (success) wali_syscall_close(r);
-    return 0;
+    CHECK(test_init_args() == 0 && argc == 3);
+    int flags = ARG(1);
+    int expected = ARG(2);
+    long fd = result(create(flags));
+    if (expected < 0) return fd != expected;
+    CHECK(fd >= 0);
+    return wali_syscall_fcntl(fd, F_GETFD, 0) != expected;
 }

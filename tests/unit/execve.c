@@ -1,60 +1,28 @@
-// CMD: args="nonexistent_path"
-// CMD: setup="/tmp/wali_execve_data" args="not_executable /tmp/wali_execve_data" cleanup="/tmp/wali_execve_data"
-// CMD: args="empty_path"
+// args="path error"
+// CMD: args="absent 2"           # missing (ENOENT)
+// CMD: args="'' 2"               # empty (ENOENT)
+// CMD: args="dir/file 13"        # permission (EACCES)
+// CMD: args="dir 13"             # directory (EACCES)
+// CMD: args="dir/loop 40"        # loop (ELOOP)
+// CMD: args="dir/file/other 20"  # component (ENOTDIR)
+// CMD: args="dir/dangling 2"     # dangling (ENOENT)
+// CMD: args="/bin/sh 0"          # replace
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_execve")))
-long __imported_wali_execve(const char *pathname, char *const argv[], char *const envp[]);
-int wali_execve(const char *pathname, char *const argv[], char *const envp[]) {
-    return (int)__imported_wali_execve(pathname, argv, envp);
-}
+WALI_IMPORT("SYS_execve") long replace(const char *, char **, char **);
 #else
-#include <sys/syscall.h>
-int wali_execve(const char *pathname, char *const argv[], char *const envp[]) {
-    return syscall(SYS_execve, pathname, argv, envp);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    // Create a regular non-executable file.
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
-}
+#define replace(...) syscall(SYS_execve, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 2) return -1;
-    const char *mode = argv[1];
-
-    char *exec_argv[] = { "x", NULL };
-    char *exec_env[]  = { NULL };
-
-    const char *path;
-    if (!strcmp(mode, "nonexistent_path")) {
-        path = "/nonexistent/path/to/exec";
-    } else if (!strcmp(mode, "not_executable")) {
-        if (argc < 3) return -1;
-        path = argv[2];
-    } else if (!strcmp(mode, "empty_path")) {
-        path = "";
-    } else {
-        return -1;
-    }
-
-    long r = wali_execve(path, exec_argv, exec_env);
-    // execve only returns on failure; success replaces the process.
-    return (r < 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 3);
+    const char *path = argv[1];
+    int error = ARG(2);
+    char *args[] = {"sh", "-c", "test \"$1\" = \"$WALI_VALUE\"", "sh", "two words", NULL};
+    char *env[] = {"WALI_VALUE=two words", NULL};
+    long r = result(replace(path, args, env));
+    // A successful exec must replace this process and check argv and envp.
+    return !error || r != -error;
 }

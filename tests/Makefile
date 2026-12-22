@@ -13,6 +13,7 @@ CFLAGS_TEST_NATIVE = -I. -Icommon -O2 -Wno-unused-result
 IWASM_ROOT = ../wasm-micro-runtime
 
 SRC_C := $(wildcard unit/*.c)
+COMMON := common/wali_start.c $(wildcard common/*.h)
 
 SRC_TESTS := $(filter-out %_hooks.c, $(SRC_C))
 
@@ -30,16 +31,16 @@ rebuild-wasm:
 	rm -f $(SRC_WASM) $(SRC_WASM:.wasm=.wat)
 	$(MAKE) wasm
 
-$(ELF_DIR)/%_hooks: unit/%.c common/hooks_main.c
+$(ELF_DIR)/%_hooks: unit/%.c common/hooks_main.c $(COMMON)
 	@mkdir -p $(dir $@)
 	gcc $(CFLAGS_TEST_NATIVE) -DWALI_TEST_WRAPPER -o $@ common/hooks_main.c $<
 
-$(WASM_DIR)/%.wasm: unit/%.c
+$(WASM_DIR)/%.wasm: unit/%.c $(COMMON)
 	@mkdir -p $(dir $@)
 	$(WALI_CC) $(CFLAGS_TEST_WASM) -o $@ $<
 	wasm2wat --enable-threads $@ -o $(@:.wasm=.wat)
 
-$(ELF_DIR)/%: unit/%.c
+$(ELF_DIR)/%: unit/%.c $(COMMON)
 	@mkdir -p $(dir $@)
 	gcc $(CFLAGS_TEST_NATIVE) -o $@ $< -lm -lpthread
 

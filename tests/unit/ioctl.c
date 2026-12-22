@@ -1,65 +1,49 @@
-// CMD: args="fionbio"
-// CMD: args="fionread"
-// CMD: args="bad_fd"
-// CMD: args="bad_request"
+// setup="state request value"  args="fd request value error"
+// CMD: setup="0 21531 0" args="42 21531 0 0"   # empty (READER, EMPTY, FIONREAD)
+// CMD: setup="1 21531 5" args="42 21531 5 0"   # queued (READER, READY, FIONREAD)
+// CMD: setup="3 21531 1" args="42 21531 1 0"   # after_close (READER, BUFFERED, FIONREAD)
+// CMD: setup="1 21531 5" args="43 21531 5 0"   # writer_queue (WRITER, READY, FIONREAD)
+// CMD: setup="0 21537 1" args="42 21537 1 0"   # nonblocking (READER, EMPTY, FIONBIO)
+// CMD: setup="0 21537 0" args="42 21537 0 0"   # blocking (READER, EMPTY, FIONBIO)
+// CMD: setup="0 21585 0" args="42 21585 0 0"   # cloexec (READER, EMPTY, FIOCLEX)
+// CMD: setup="0 21523 0" args="42 21523 0 25"  # not_tty (READER, EMPTY, TIOCGWINSZ, ENOTTY)
+// CMD: setup="0 21531 0" args="-1 21531 0 9"   # invalid_fd (EMPTY, FIONREAD, EBADF)
 
-#include "wali_start.c"
+#include "ready_fds.h"
 #include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_ioctl")))
-long __imported_wali_ioctl(int fd, int request, void *arg);
-__attribute__((__import_module__("wali"), __import_name__("SYS_socketpair")))
-long __imported_wali_socketpair(int domain, int type, int protocol, int sv[2]);
-int wali_ioctl(int fd, unsigned long req, void *arg) { return (int)__imported_wali_ioctl(fd, req, arg); }
-int wali_socketpair(int d, int t, int p, int sv[2]) { return (int)__imported_wali_socketpair(d, t, p, sv); }
-#else
-#include <sys/syscall.h>
-int wali_ioctl(int fd, unsigned long req, void *arg) { return syscall(SYS_ioctl, fd, req, arg); }
-int wali_socketpair(int d, int t, int p, int sv[2]) { return syscall(SYS_socketpair, d, t, p, sv); }
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 3);
+    int state = ARG(0);
+    int request = ARG(1);
+    int value = ARG(2);
+    CHECK(setup_pipe(state) == 0);
+    if (state == READY) CHECK(write(WRITER, "abcd", 4) == 4);
+    if (request == FIONBIO && !value) return fcntl(READER, F_SETFL, O_NONBLOCK);
+    return 0;
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_ioctl") long do_ioctl(int, int, void *);
+#else
+#define do_ioctl(...) syscall(SYS_ioctl, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "fionbio";
-
-    if (!strcmp(mode, "bad_fd")) {
-        int on = 1;
-        long r = wali_ioctl(99999, FIONBIO, &on);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int sv[2];
-    if (wali_socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
-
-    int ret = -1;
-    if (!strcmp(mode, "fionbio")) {
-        // Set non-blocking via ioctl, verify via fcntl(F_GETFL).
-        int on = 1;
-        if (wali_ioctl(sv[0], FIONBIO, &on) != 0) goto out;
-        long fl = wali_syscall_fcntl(sv[0], F_GETFL, 0);
-        ret = (fl >= 0 && (fl & O_NONBLOCK)) ? 0 : -1;
-    } else if (!strcmp(mode, "fionread")) {
-        // Write 5 bytes, ioctl FIONREAD must report 5.
-        if (wali_syscall_write(sv[1], "hello", 5) != 5) goto out;
-        int avail = 0;
-        if (wali_ioctl(sv[0], FIONREAD, &avail) != 0) goto out;
-        ret = (avail == 5) ? 0 : -1;
-    } else if (!strcmp(mode, "bad_request")) {
-        long r = wali_ioctl(sv[0], 0xDEADBEEF, NULL);
-        ret = (r < 0) ? 0 : -1;
-    }
-
-out:
-    wali_syscall_close(sv[0]);
-    wali_syscall_close(sv[1]);
-    return ret;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int fd = ARG(1);
+    int request = ARG(2);
+    int input_value = ARG(3);
+    int error = ARG(4);
+    int value = request == FIONBIO ? input_value : -1;
+    struct winsize ws;
+    void *arg = request == TIOCGWINSZ ? (void *)&ws : &value;
+    CHECK(result(do_ioctl(fd, request, arg)) == -error);
+    if (error) return value != -1;
+    if (request == FIONREAD) return value != input_value;
+    if (request == FIOCLEX) return wali_syscall_fcntl(READER, F_GETFD, 0) != FD_CLOEXEC;
+    long flags = wali_syscall_fcntl(READER, F_GETFL, 0);
+    return flags < 0 || !!(flags & O_NONBLOCK) != input_value;
 }
+#endif

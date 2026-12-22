@@ -1,58 +1,39 @@
-// CMD: args="lower_soft"
-// CMD: args="bad_resource"
-// CMD: args="raise_above_hard"
+// args="resource soft hard error"
+// CMD: args="7 24 64 0"   # lower_soft (RLIMIT_NOFILE)
+// CMD: args="7 64 64 0"   # raise_soft (RLIMIT_NOFILE)
+// CMD: args="7 48 50 0"   # lower_hard (RLIMIT_NOFILE)
+// CMD: args="7 24 32 0"   # lower_both (RLIMIT_NOFILE)
+// CMD: args="7 0 64 0"    # zero_soft (RLIMIT_NOFILE)
+// CMD: args="7 49 48 22"  # inverted (RLIMIT_NOFILE, EINVAL)
+// CMD: args="7 0 0 14"    # null_input (RLIMIT_NOFILE, EFAULT)
+// CMD: args="-1 0 0 22"   # invalid (EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/resource.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_setrlimit")))
-long __imported_wali_setrlimit(int resource, const struct rlimit *rlim);
-__attribute__((__import_module__("wali"), __import_name__("SYS_getrlimit")))
-long __imported_wali_getrlimit(int resource, struct rlimit *rlim);
-int wali_setrlimit(int r, const struct rlimit *l) { return (int)__imported_wali_setrlimit(r, l); }
-int wali_getrlimit(int r, struct rlimit *l) { return (int)__imported_wali_getrlimit(r, l); }
-#else
-#include <sys/syscall.h>
-int wali_setrlimit(int r, const struct rlimit *l) { return syscall(SYS_setrlimit, r, l); }
-int wali_getrlimit(int r, struct rlimit *l) { return syscall(SYS_getrlimit, r, l); }
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    return setrlimit(RLIMIT_NOFILE, &(struct rlimit){48, 64});
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_setrlimit") long set_limit(int, const struct rlimit *);
+WALI_IMPORT("SYS_getrlimit") long get_limit(int, struct rlimit *);
+#else
+#define set_limit(...) syscall(SYS_setrlimit, __VA_ARGS__)
+#define get_limit(...) syscall(SYS_getrlimit, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "lower_soft";
-
-    if (!strcmp(mode, "bad_resource")) {
-        struct rlimit lim = { 1024, 1024 };
-        long r = wali_setrlimit(9999, &lim);
-        return (r < 0) ? 0 : -1;
-    }
-
-    struct rlimit cur;
-    if (wali_getrlimit(RLIMIT_NOFILE, &cur) != 0) return -1;
-
-    if (!strcmp(mode, "lower_soft")) {
-        if (cur.rlim_cur == 0) return 0;
-        struct rlimit nl = cur;
-        nl.rlim_cur -= 1;
-        if (wali_setrlimit(RLIMIT_NOFILE, &nl) != 0) return -1;
-        struct rlimit chk;
-        if (wali_getrlimit(RLIMIT_NOFILE, &chk) != 0) return -1;
-        return (chk.rlim_cur == nl.rlim_cur) ? 0 : -1;
-    }
-    if (!strcmp(mode, "raise_above_hard")) {
-        // Setting soft above hard fails for non-root.
-        struct rlimit nl = cur;
-        if (nl.rlim_max < (rlim_t)-2) nl.rlim_cur = nl.rlim_max + 1;
-        else return 0;
-        long r = wali_setrlimit(RLIMIT_NOFILE, &nl);
-        return (r == 0) ? 0 : 1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int resource = ARG(1);
+    struct rlimit limits = {ARG(2), ARG(3)};
+    int error = ARG(4);
+    const struct rlimit *input = error == EFAULT ? NULL : &limits;
+    CHECK(result(set_limit(resource, input)) == -error);
+    struct rlimit current;
+    CHECK(get_limit(RLIMIT_NOFILE, &current) == 0);
+    return current.rlim_cur != (error ? 48 : limits.rlim_cur) ||
+           current.rlim_max != (error ? 64 : limits.rlim_max);
 }
+#endif

@@ -1,53 +1,35 @@
-// CMD: args="shut_wr"
-// CMD: args="shut_rd"
-// CMD: args="shut_rdwr"
-// CMD: args="bad_fd"
-// CMD: args="bad_how"
+// setup="fd"  args="fd how error"
+// CMD: setup="49" args="49 0 0"    # read (PAIR, SHUT_RD)
+// CMD: setup="49" args="49 1 0"    # write (PAIR, SHUT_WR)
+// CMD: setup="49" args="49 2 0"    # both (PAIR, SHUT_RDWR)
+// CMD: setup="49" args="49 3 22"   # bad_how (PAIR, EINVAL)
+// CMD: setup="42" args="42 1 107"  # unconnected (TCP, SHUT_WR, ENOTCONN)
+// CMD: setup="43" args="43 2 107"  # datagram (UDP, SHUT_RDWR, ENOTCONN)
+// CMD: setup="45" args="45 0 88"   # regular (REGULAR, SHUT_RD, ENOTSOCK)
+// CMD: setup="-1" args="-1 1 9"    # bad_fd (SHUT_WR, EBADF)
 
-#include "wali_start.c"
-#include <sys/socket.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_socketpair")))
-long __imported_wali_socketpair(int d, int t, int p, int sv[2]);
-__attribute__((__import_module__("wali"), __import_name__("SYS_shutdown")))
-long __imported_wali_shutdown(int sockfd, int how);
-int wali_socketpair(int d, int t, int p, int sv[2]) { return (int)__imported_wali_socketpair(d, t, p, sv); }
-int wali_shutdown(int s, int h) { return (int)__imported_wali_shutdown(s, h); }
-#else
-#include <sys/syscall.h>
-int wali_socketpair(int d, int t, int p, int sv[2]) { return syscall(SYS_socketpair, d, t, p, sv); }
-int wali_shutdown(int s, int h) { return syscall(SYS_shutdown, s, h); }
-#endif
+#include "socket_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "shut_wr";
-
-    if (!strcmp(mode, "bad_fd")) {
-        long r = wali_shutdown(99999, SHUT_RDWR);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int sv[2];
-    if (wali_socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
-
-    int how;
-    int expect_ok = 1;
-    if (!strcmp(mode, "shut_wr"))         how = SHUT_WR;
-    else if (!strcmp(mode, "shut_rd"))    how = SHUT_RD;
-    else if (!strcmp(mode, "shut_rdwr"))  how = SHUT_RDWR;
-    else if (!strcmp(mode, "bad_how"))    { how = 9999; expect_ok = 0; }
-    else { wali_syscall_close(sv[0]); wali_syscall_close(sv[1]); return -1; }
-
-    long r = wali_shutdown(sv[0], how);
-    wali_syscall_close(sv[0]); wali_syscall_close(sv[1]);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int fd = ARG(0);
+    if (fd != PAIR) return setup_sockets();
+    return setup_pair(SOCK_STREAM | SOCK_NONBLOCK);
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 4);
+    int fd = ARG(1);
+    int how = ARG(2);
+    int error = ARG(3);
+    CHECK(result(stop_socket(fd, how)) == -error);
+    if (fd != PAIR) return 0;
+    char buf;
+    int read_eof = !error && how != SHUT_WR;
+    int peer_eof = !error && how != SHUT_RD;
+    CHECK(result(wali_syscall_read(PAIR, &buf, 1)) == (read_eof ? 0 : -EAGAIN));
+    CHECK(result(wali_syscall_read(PEER, &buf, 1)) == (peer_eof ? 0 : -EAGAIN));
+    return 0;
+}
+#endif

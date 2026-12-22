@@ -1,61 +1,57 @@
-// CMD: args="exit_42"
-// CMD: args="exit_0"
-// CMD: args="any_pid"
-// CMD: args="no_child"
-// CMD: args="wnohang_no_child"
+// setup="mode"  args="mode"
+// CMD: setup="0" args="0"  # exit_status (EXACT)
+// CMD: setup="1" args="1"  # any_pid (ANY)
+// CMD: setup="2" args="2"  # same_group (GROUP)
+// CMD: setup="3" args="3"  # signaled (SIGNAL)
+// CMD: setup="4" args="4"  # null_status (NO_STATUS)
+// CMD: setup="5" args="5"  # resource_usage (USAGE)
+// CMD: setup="6" args="6"  # wait_twice (REAPED)
+// CMD: setup="7" args="7"  # no_child (NO_CHILD)
+// CMD: setup="8" args="8"  # invalid_options (BAD_OPTIONS)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/wait.h>
-#include <sys/types.h>
-#include <string.h>
+#include <sys/resource.h>
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_wait4")))
-long __imported_wali_wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage);
-__attribute__((__import_module__("wali"), __import_name__("SYS_fork")))
-long __imported_wali_fork(void);
-__attribute__((__import_module__("wali"), __import_name__("SYS_exit")))
-long __imported_wali_exit(int status);
-pid_t wali_wait4(pid_t p, int *s, int o, struct rusage *r) { return (pid_t)__imported_wali_wait4(p, s, o, r); }
-pid_t wali_fork(void) { return (pid_t)__imported_wali_fork(); }
-void wali_exit(int s) { __imported_wali_exit(s); }
-#else
-pid_t wali_wait4(pid_t p, int *s, int o, struct rusage *r) { return wali_syscall_wait4(p, s, o, r); }
-pid_t wali_fork(void) { return wali_syscall_fork(); }
-void wali_exit(int s) { wali_syscall_exit(s); }
-#endif
-
+enum mode { EXACT, ANY, GROUP, SIGNAL, NO_STATUS, USAGE, REAPED, NO_CHILD, BAD_OPTIONS };
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "exit_42";
-
-    if (!strcmp(mode, "no_child")) {
-        // No children → ECHILD.
-        int status = 0;
-        long r = wali_wait4(-1, &status, 0, 0);
-        return (r < 0) ? 0 : -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    enum mode mode = ARG(0);
+    if (mode == NO_CHILD || mode == BAD_OPTIONS) return 0;
+    // The child remains waitable after exec. Only wait4 runs in the guest.
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        if (mode == SIGNAL) raise(SIGKILL);
+        _exit(42);
     }
-    if (!strcmp(mode, "wnohang_no_child")) {
-        // WNOHANG with no children → ECHILD (per POSIX).
-        int status = 0;
-        long r = wali_wait4(-1, &status, WNOHANG, 0);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int code = !strcmp(mode, "exit_0") ? 0 : 42;
-    pid_t pid = wali_fork();
-    if (pid < 0) return -1;
-    if (pid == 0) wali_exit(code);
-
-    int status = 0;
-    pid_t target = !strcmp(mode, "any_pid") ? -1 : pid;
-    pid_t r = wali_wait4(target, &status, 0, 0);
-    if (r != pid) return -1;
-    if (!WIFEXITED(status)) return -1;
-    return (WEXITSTATUS(status) == code) ? 0 : -1;
+    set_numeric_arg(pid);
+    return 0;
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc >= 2);
+    enum mode mode = ARG(1);
+    int status = -1;
+    if (mode == BAD_OPTIONS || mode == NO_CHILD) {
+        int invalid = mode == BAD_OPTIONS;
+        long r = result(wali_syscall_wait4(-1, &status, invalid ? 0x1000 : WNOHANG, NULL));
+        return r != (invalid ? -EINVAL : -ECHILD) || status != -1;
+    }
+    CHECK(argc == 3);
+    int pid = numeric_arg(argv[2]);
+    CHECK(pid > 0);
+    int target = mode == ANY ? -1 : mode == GROUP ? 0 : pid;
+    struct rusage usage;
+    memset(&usage, 0xff, sizeof(usage));
+    CHECK(wali_syscall_wait4(target, mode == NO_STATUS ? NULL : &status, 0,
+                             mode == USAGE ? &usage : NULL) == pid);
+    if (mode == NO_STATUS) return status != -1;
+    if (mode == SIGNAL) return !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL;
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    if (mode == USAGE) CHECK(usage.ru_utime.tv_sec >= 0 && usage.ru_stime.tv_sec >= 0);
+    if (mode == REAPED) CHECK(result(wali_syscall_wait4(pid, NULL, 0, NULL)) == -ECHILD);
+    return 0;
+}
+#endif

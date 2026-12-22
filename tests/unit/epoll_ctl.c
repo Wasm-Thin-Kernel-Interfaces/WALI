@@ -1,72 +1,54 @@
-// CMD: args="add"
-// CMD: args="mod"
-// CMD: args="del"
-// CMD: args="add_already"
-// CMD: args="del_missing"
-// CMD: args="bad_op"
+// setup="op registered"  args="poller op fd error"
+// CMD: setup="1 0" args="46 1 42 0"     # add (POLLER, EPOLL_CTL_ADD, READER)
+// CMD: setup="3 1" args="46 3 42 0"     # modify (POLLER, EPOLL_CTL_MOD, READER)
+// CMD: setup="2 1" args="46 2 42 0"     # delete (POLLER, EPOLL_CTL_DEL, READER)
+// CMD: setup="1 1" args="46 1 42 17"    # duplicate (POLLER, EPOLL_CTL_ADD, READER, EEXIST)
+// CMD: setup="3 0" args="46 3 42 2"     # absent_mod (POLLER, EPOLL_CTL_MOD, READER, ENOENT)
+// CMD: setup="2 0" args="46 2 42 2"     # absent_del (POLLER, EPOLL_CTL_DEL, READER, ENOENT)
+// CMD: setup="1 0" args="46 1 47 1"     # regular (POLLER, EPOLL_CTL_ADD, REGULAR, EPERM)
+// CMD: setup="1 0" args="46 1 46 22"    # self (POLLER, EPOLL_CTL_ADD, EINVAL)
+// CMD: setup="1 0" args="42 1 43 22"    # not_epoll (READER, EPOLL_CTL_ADD, WRITER, EINVAL)
+// CMD: setup="1 0" args="46 1 -1 9"     # invalid_fd (POLLER, EPOLL_CTL_ADD, EBADF)
+// CMD: setup="-1 0" args="46 -1 42 22"  # invalid_op (POLLER, READER, EINVAL)
 
-#include "wali_start.c"
+#include "ready_fds.h"
 #include <sys/epoll.h>
-#include <unistd.h>
-#include <string.h>
 
+enum { POLLER = 46, REGULAR };
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-#ifdef __wasm__
-WALI_IMPORT("SYS_epoll_create1") long wali_syscall_epoll_create1(int flags);
-WALI_IMPORT("SYS_epoll_ctl") long wali_syscall_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event);
-
-int wali_epoll_create1(int flags) { return (int)wali_syscall_epoll_create1(flags); }
-int wali_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) { return (int)wali_syscall_epoll_ctl(epfd, op, fd, event); }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 2);
+    int op = ARG(0);
+    int registered = ARG(1);
+    CHECK(setup_pipe(READY) == 0);
+    CHECK(inherit_fd(epoll_create1(0), POLLER) == 0);
+    CHECK(inherit_fd(open("file", O_RDWR | O_CREAT, 0600), REGULAR) == 0);
+    if (!registered) return 0;
+    struct epoll_event ev = {.events = op == EPOLL_CTL_DEL ? EPOLLIN : EPOLLOUT};
+    return epoll_ctl(POLLER, EPOLL_CTL_ADD, READER, &ev);
+}
 #else
-#include <sys/syscall.h>
-int wali_epoll_create1(int flags) { return syscall(SYS_epoll_create1, flags); }
-int wali_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) { return syscall(SYS_epoll_ctl, epfd, op, fd, event); }
+#ifdef __wasm__
+WALI_IMPORT("SYS_epoll_ctl") long control(int, int, int, struct epoll_event *);
+WALI_IMPORT("SYS_epoll_pwait") long wait_event(int, struct epoll_event *, int, int, void *, int);
+#else
+#define wait_event(...) syscall(SYS_epoll_pwait, __VA_ARGS__)
+#define control(...) syscall(SYS_epoll_ctl, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "add";
-
-    int epfd = wali_epoll_create1(0);
-    TEST_ASSERT(epfd >= 0);
-    int pfd[2];
-    TEST_ASSERT_EQ(pipe(pfd), 0);
-
-    struct epoll_event ev;
-    ev.events = EPOLLIN;
-    ev.data.fd = pfd[0];
-
-    long r;
-    int expect_ok = 1;
-    if (!strcmp(mode, "add")) {
-        r = wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev);
-    } else if (!strcmp(mode, "mod")) {
-        wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev);  // setup
-        ev.events = EPOLLOUT;
-        r = wali_epoll_ctl(epfd, EPOLL_CTL_MOD, pfd[0], &ev);
-    } else if (!strcmp(mode, "del")) {
-        wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev);
-        r = wali_epoll_ctl(epfd, EPOLL_CTL_DEL, pfd[0], &ev);
-    } else if (!strcmp(mode, "add_already")) {
-        wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev);
-        r = wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev);  // EEXIST
-        expect_ok = 0;
-    } else if (!strcmp(mode, "del_missing")) {
-        r = wali_epoll_ctl(epfd, EPOLL_CTL_DEL, pfd[0], &ev);  // ENOENT
-        expect_ok = 0;
-    } else if (!strcmp(mode, "bad_op")) {
-        r = wali_epoll_ctl(epfd, 0xDEAD, pfd[0], &ev);  // EINVAL
-        expect_ok = 0;
-    } else {
-        wali_syscall_close(pfd[0]); wali_syscall_close(pfd[1]); wali_syscall_close(epfd);
-        return -1;
-    }
-
-    int success = (r == 0);
-    wali_syscall_close(pfd[0]); wali_syscall_close(pfd[1]); wali_syscall_close(epfd);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int poller = ARG(1);
+    int op = ARG(2);
+    int fd = ARG(3);
+    int error = ARG(4);
+    struct epoll_event ev = {.events = EPOLLIN, .data.u64 = UINT64_C(0x1234567887654321)};
+    CHECK(result(control(poller, op, fd, op == EPOLL_CTL_DEL ? NULL : &ev)) == -error);
+    if (error) return 0;
+    // ADD and MOD must both make the queued byte visible with the new token.
+    struct epoll_event out = {0};
+    long n = wait_event(POLLER, &out, 1, 0, NULL, 0);
+    if (op == EPOLL_CTL_DEL) return n != 0;
+    return n != 1 || out.events != EPOLLIN || out.data.u64 != ev.data.u64;
 }
+#endif

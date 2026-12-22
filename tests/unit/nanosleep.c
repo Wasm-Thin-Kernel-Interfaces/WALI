@@ -1,45 +1,35 @@
-// CMD: args="short"
-// CMD: args="zero"
-// CMD: args="negative"
-// CMD: args="nsec_overflow"
+// args="sec nsec mode error"
+// CMD: args="0 1000000 0 0"      # short (NO_REMAINDER)
+// CMD: args="0 0 1 0"            # zero (SEPARATE)
+// CMD: args="0 1000 2 0"         # aliased (ALIAS)
+// CMD: args="-1 0 1 22"          # negative_sec (SEPARATE, EINVAL)
+// CMD: args="0 -1 1 22"          # negative_nsec (SEPARATE, EINVAL)
+// CMD: args="0 1000000000 0 22"  # overflow (NO_REMAINDER, EINVAL)
+// CMD: args="0 4294967296 1 22"  # wide_nsec ({0,1LL<<32}, SEPARATE, EINVAL)
+// CMD: args="0 0 3 14"           # null_request (NO_REQUEST, EFAULT)
 
-#include "wali_start.c"
-#include <time.h>
-#include <string.h>
+#include "test_args.h"
 
+enum { NO_REMAINDER, SEPARATE, ALIAS, NO_REQUEST };
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_nanosleep")))
-long __imported_wali_nanosleep(const struct timespec *req, struct timespec *rem);
-int wali_nanosleep(const struct timespec *req, struct timespec *rem) { return (int)__imported_wali_nanosleep(req, rem); }
+WALI_IMPORT("SYS_nanosleep") long do_sleep(const struct timespec *, struct timespec *);
 #else
-#include <sys/syscall.h>
-int wali_nanosleep(const struct timespec *req, struct timespec *rem) {
-#ifdef SYS_nanosleep
-    return syscall(SYS_nanosleep, req, rem);
-#else
-    return syscall(SYS_clock_nanosleep, CLOCK_REALTIME, 0, req, rem);
-#endif
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define do_sleep(...) syscall(SYS_nanosleep, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "short";
-
-    struct timespec req = {0, 0};
-    int expect_ok = 1;
-    if (!strcmp(mode, "short"))         { req.tv_sec = 0; req.tv_nsec = 1000000; }  // 1ms
-    else if (!strcmp(mode, "zero"))     { req.tv_sec = 0; req.tv_nsec = 0; }
-    else if (!strcmp(mode, "negative")) { req.tv_sec = -1; req.tv_nsec = 0; expect_ok = 0; }
-    else if (!strcmp(mode, "nsec_overflow")) { req.tv_sec = 0; req.tv_nsec = 1000000000; expect_ok = 0; }
-    else return -1;
-
-    long r = wali_nanosleep(&req, NULL);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    struct timespec request = {ARG(1), ARG(2)};
+    int mode = ARG(3);
+    int error = ARG(4);
+    struct timespec req = request, rem = {42, 43}, begin, end;
+    struct timespec *out = mode == ALIAS ? &req : mode == SEPARATE ? &rem : NULL;
+    if (!error) CHECK(wali_syscall_clock_gettime(CLOCK_MONOTONIC, &begin) == 0);
+    CHECK(result(do_sleep(mode == NO_REQUEST ? NULL : &req, out)) == -error);
+    if (!error) {
+        CHECK(wali_syscall_clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+        CHECK((end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec >= req.tv_nsec);
+    }
+    CHECK(rem.tv_sec == 42 && rem.tv_nsec == 43);
+    return req.tv_sec != request.tv_sec || req.tv_nsec != request.tv_nsec;
 }

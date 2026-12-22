@@ -1,49 +1,40 @@
-// CMD:                            args="ok            /tmp/sym_target  /tmp/sym_link"  cleanup="/tmp/sym_link"
-// CMD: setup="exists:/tmp/sym_b"  args="dst_exists    /tmp/sym_target  /tmp/sym_b"     cleanup="/tmp/sym_b"
+// args="target path error"  cleanup="target created"
+// CMD: args="file dir/new 0" cleanup="file dir/new"                          # relative
+// CMD: args="/not/a/real/path dir/new 0" cleanup="/not/a/real/path dir/new"  # absolute
+// CMD: args="../dir//./file dir/new 0" cleanup="../dir//./file dir/new"      # verbatim
+// CMD: args="new dir/new 0" cleanup="new dir/new"                            # self_loop
+// CMD: args="../file dir/subdir/new 0" cleanup="../file dir/empty/new"       # via_link
+// CMD: args="'' dir/new 2" cleanup="'' -"                                    # empty (ENOENT)
+// CMD: args="x dir/file 17" cleanup="x -"                                    # exists (EEXIST)
+// CMD: args="x dir/dangling 17" cleanup="x -"                                # dangling (EEXIST)
+// CMD: args="x dir/absent/new 2" cleanup="x -"                               # missing (ENOENT)
+// CMD: args="x dir/file/new 20" cleanup="x -"                                # not_dir (ENOTDIR)
+// CMD: args="x dir/loop/new 40" cleanup="x -"                                # loop (ELOOP)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_symlink")))
-long __imported_wali_symlink(const char *target, const char *linkpath);
-int wali_symlink(const char *t, const char *l) { return (int)__imported_wali_symlink(t, l); }
-#else
-#include <sys/syscall.h>
-int wali_symlink(const char *t, const char *l) {
-#ifdef SYS_symlink
-    return syscall(SYS_symlink, t, l);
-#else
-    return syscall(SYS_symlinkat, t, AT_FDCWD, l);
-#endif
-}
-#endif
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "exists:", 7)) {
-        int fd = open(argv[0] + 7, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-    }
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) unlink(argv[i]);
-    return 0;
+    CHECK(argc == 2);
+    const char *target = argv[0];
+    const char *created = optional_arg(argv[1]);
+    if (created) return !has_target(created, target);
+    CHECK(missing("dir/new") && missing("new"));
+    CHECK(has_target("dir/dangling", "absent"));
+    return check_file("dir/file", DATA, 4);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_symlink") long do_symlink(const char *, const char *);
+#else
+#define do_symlink(...) symlink(__VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 4) return -1;
-    const char *mode = argv[1];
-    const char *target = argv[2];
-    const char *link = argv[3];
-
-    int expect_ok = !strcmp(mode, "ok");
-    long r = wali_symlink(target, link);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 4);
+    const char *target = argv[1];
+    const char *path = argv[2];
+    int error = ARG(3);
+    return result(do_symlink(target, path)) != -error;
 }
+#endif

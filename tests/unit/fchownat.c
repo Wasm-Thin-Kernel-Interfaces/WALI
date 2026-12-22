@@ -1,57 +1,37 @@
-// CMD: setup="/tmp/fchownat_a"  args="ok       /tmp/fchownat_a   -1 -1"  cleanup="/tmp/fchownat_a"
-// CMD: setup="/tmp/fchownat_b"  args="ok       /tmp/fchownat_b   -1  0"  cleanup="/tmp/fchownat_b"
-// CMD: setup="/tmp/fchownat_c"  args="ok       /tmp/fchownat_c    0 -1"  cleanup="/tmp/fchownat_c"
-// CMD:                           args="missing  /tmp/fchownat_miss -1 -1" cleanup=""
+// setup="uid gid"  args="fd path flags uid gid error"
+// CMD: setup="0 -1" args="43 file 0 0 -1 0"          # relative (DIR_FD, ROOT_ID, KEEP)
+// CMD: setup="-1 0" args="-100 dir/file 0 -1 0 0"    # cwd (AT_FDCWD, KEEP, ROOT_ID)
+// CMD: setup="-1 -1" args="44 '' 4096 -1 -1 0"       # by_fd (PATH_FD, AT_EMPTY_PATH, KEEP)
+// CMD: setup="-1 -1" args="42 '' 0 -1 -1 2"          # empty (FILE_FD, KEEP, ENOENT)
+// CMD: setup="-1 -1" args="43 dangling 256 -1 -1 0"  # nofollow (DIR_FD, AT_SYMLINK_NOFOLLOW, KEEP)
+// CMD: setup="-1 -1" args="43 dangling 0 -1 -1 2"    # follow (DIR_FD, KEEP, ENOENT)
+// CMD: setup="-1 -1" args="42 file 0 -1 -1 20"       # bad_dir (FILE_FD, KEEP, ENOTDIR)
+// CMD: setup="-1 -1" args="-1 file 0 -1 -1 9"        # invalid (KEEP, EBADF)
+// CMD: setup="-1 -1" args="43 file -1 -1 -1 22"      # bad_flags (DIR_FD, KEEP, EINVAL)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-
-#ifdef __wasm__
-WALI_IMPORT("SYS_fchownat") long wali_syscall_fchownat(int dirfd, const char *pathname, int owner, int group, int flags);
-int wali_fchownat(int dirfd, const char *pathname, int owner, int group, int flags) {
-    return (int)wali_syscall_fchownat(dirfd, pathname, owner, group, flags);
-}
-#else
-#include <sys/syscall.h>
-int wali_fchownat(int dirfd, const char *pathname, int owner, int group, int flags) {
-    return syscall(SYS_fchownat, dirfd, pathname, owner, group, flags);
-}
-#endif
+#include "ownership.h"
 
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
-    return 0;
+    CHECK(argc == 2);
+    int uid = ARG(0);
+    int gid = ARG(1);
+    return setup_owner(uid, gid);
 }
+
 int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
+    return check_owner();
+}
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 8);
+    int fd = ARG(1);
+    const char *path = argv[2];
+    int flags = ARG(3);
+    int uid = ARG(4);
+    int gid = ARG(5);
+    int error = ARG(6);
+    long r = result(wali_syscall_fchownat(fd, path, uid, gid, flags));
+    return r != -expected_error(error);
 }
 #endif
-
-static int parse_int(const char *s) {
-    int sign = 1;
-    if (*s == '-') { sign = -1; s++; }
-    int v = 0;
-    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
-    return sign * v;
-}
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 5) return -1;
-    const char *path = argv[2];
-    int uid = parse_int(argv[3]);
-    int gid = parse_int(argv[4]);
-
-    long r = wali_fchownat(AT_FDCWD, path, uid, gid, 0);
-    return (r == 0) ? 0 : 1;
-}

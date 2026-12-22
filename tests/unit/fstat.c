@@ -1,79 +1,62 @@
-// CMD: setup="/tmp/fstat_a"   args="file /tmp/fstat_a"  cleanup="/tmp/fstat_a"
-// CMD: setup="dir:/tmp/fstat_d" args="dir /tmp/fstat_d" cleanup="dir:/tmp/fstat_d"
-// CMD:                          args="bad_fd /tmp/none"  cleanup=""
+// setup="type links size"  args="type links size"
+// CMD: setup="32768 1 4" args="32768 1 4"                    # regular (S_IFREG)
+// CMD: setup="32768 0 4" args="32768 0 4"                    # unlinked (S_IFREG)
+// CMD: setup="32768 2 4" args="32768 2 4"                    # hard_link (S_IFREG)
+// CMD: setup="32768 1 4294967303" args="32768 1 4294967303"  # large (S_IFREG, 0x100000007LL)
+// CMD: setup="16384 -1 -1" args="16384 -1 -1"                # directory (S_IFDIR)
+// CMD: setup="40960 1 6" args="40960 1 6"                    # symlink (S_IFLNK)
+// CMD: setup="4096 1 0" args="4096 1 0"                      # pipe (S_IFIFO)
+// CMD: setup="49152 1 0" args="49152 1 0"                    # socket (S_IFSOCK)
+// CMD: setup="0 0 0" args="0 0 0"                            # invalid
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <string.h>
+#define _GNU_SOURCE
+#include "test_args.h"
+#include <sys/socket.h>
 
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-#ifndef AT_EMPTY_PATH
-#define AT_EMPTY_PATH 0x1000
-#endif
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_fstat")))
-long __imported_wali_fstat(int fd, struct stat *statbuf);
-int wali_fstat(int fd, struct stat *statbuf) { return (int)__imported_wali_fstat(fd, statbuf); }
-#else
-int wali_fstat(int fd, struct stat *statbuf) {
-#ifdef SYS_fstat
-    return syscall(SYS_fstat, fd, statbuf);
-#else
-    return syscall(SYS_newfstatat, fd, "", statbuf, AT_EMPTY_PATH);
-#endif
-}
-#endif
-
+enum { FD = 42 };
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "dir:", 4)) {
-        rmdir(argv[0] + 4);
-        return mkdir(argv[0] + 4, 0755);
+    CHECK(argc == 3);
+    int type = ARG(0);
+    int links = ARG(1);
+    long long size = ARG(2);
+    int p[2];
+    switch (type) {
+    case S_IFREG:
+        CHECK(make_file("file", "data", 0640) == 0);
+        CHECK(inherit_fd(open("file", O_RDWR), FD) == 0);
+        if (!links) return unlink("file");
+        if (links == 2) return link("file", "other");
+        return ftruncate(FD, size);
+    case S_IFDIR: return inherit_fd(open(".", O_DIRECTORY), FD);
+    case S_IFLNK:
+        CHECK(symlink("absent", "link") == 0);
+        return inherit_fd(open("link", O_PATH | O_NOFOLLOW), FD);
+    case S_IFIFO:
+        CHECK(pipe(p) == 0);
+        return inherit_fd(p[0], FD);
+    case S_IFSOCK: return inherit_fd(socket(AF_UNIX, SOCK_STREAM, 0), FD);
+    default: return 0;
     }
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -1;
-    write(fd, "TEST", 4);
-    close(fd);
-    return 0;
 }
-int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "dir:", 4)) { rmdir(argv[0] + 4); return 0; }
-    unlink(argv[0]);
-    return 0;
-}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_fstat") long do_fstat(int, struct stat *);
+#else
+#define do_fstat(...) syscall(SYS_fstat, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    if (!strcmp(mode, "bad_fd")) {
-        struct stat st;
-        long r = wali_fstat(99999, &st);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int fd = wali_syscall_open(path, O_RDONLY | (!strcmp(mode, "dir") ? O_DIRECTORY : 0), 0);
-    if (fd < 0) return -1;
-
-    struct stat st;
-    long r = wali_fstat(fd, &st);
-    wali_syscall_close(fd);
-    if (r != 0) return -1;
-
-    if (!strcmp(mode, "file")) {
-        if (!S_ISREG(st.st_mode)) return -1;
-        if (st.st_size != 4) return -1;
-    } else if (!strcmp(mode, "dir")) {
-        if (!S_ISDIR(st.st_mode)) return -1;
-    }
+    CHECK(test_init_args() == 0 && argc == 4);
+    int type = ARG(1);
+    int links = ARG(2);
+    long long size = ARG(3);
+    struct stat st = {0};
+    long r = result(do_fstat(type ? FD : -1, &st));
+    if (!type) return r != -EBADF;
+    CHECK(r == 0 && (st.st_mode & S_IFMT) == type);
+    if (links >= 0) CHECK(st.st_nlink == links);
+    if (size >= 0) CHECK(st.st_size == size);
     return 0;
 }
+#endif

@@ -1,34 +1,31 @@
-// CMD: setup="mkdir /tmp/sub_chdir"  args="ok /tmp/sub_chdir"            cleanup="rmdir /tmp/sub_chdir"
-// CMD:                                args="ok /tmp"                      cleanup=""
-// CMD:                                args="ok .."                        cleanup=""
-// CMD:                                args="fail /tmp/chdir_nonexistent"  cleanup=""
-// CMD:                                args="fail ''"                      cleanup=""
+// args="path error suffix"
+// CMD: args="/ 0 /"                    # root
+// CMD: args="dir 0 /dir"               # relative
+// CMD: args="dir/empty/ 0 /dir/empty"  # nested
+// CMD: args="dir/subdir 0 /dir/empty"  # symlink
+// CMD: args="dir/empty/.. 0 /dir"      # parent
+// CMD: args="dir/file 20 -"            # file (ENOTDIR)
+// CMD: args="dir/absent 2 -"           # missing (ENOENT)
+// CMD: args="'' 2 -"                   # empty (ENOENT)
+// CMD: args="dir/loop 40 -"            # loop (ELOOP)
+// CMD: args="dir/dangling 2 -"         # dangling (ENOENT)
 
-#include "wali_start.c"
-#include <string.h>
+#include "path_fixture.h"
 
-#ifdef WALI_TEST_WRAPPER
-#include <sys/stat.h>
-int test_setup(int argc, char **argv) {
-    if (argc >= 2 && strcmp(argv[0], "mkdir") == 0) {
-        rmdir(argv[1]);
-        return mkdir(argv[1], 0755);
-    }
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    if (argc >= 2 && strcmp(argv[0], "rmdir") == 0) {
-        rmdir(argv[1]);
-    }
-    return 0;
+#ifndef WALI_TEST_WRAPPER
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 4);
+    const char *path = argv[1];
+    int error = ARG(2);
+    const char *suffix = optional_arg(argv[3]);
+    char before[4096], after[4096];
+    long n = wali_syscall_getcwd(before, sizeof(before));
+    CHECK(n > 0 && n <= sizeof(before));
+    CHECK(result(wali_syscall_chdir(path)) == -error);
+    long m = wali_syscall_getcwd(after, sizeof(after));
+    if (error) return m != n || memcmp(before, after, n);
+    if (path[0] == '/') return m != 2 || memcmp(after, "/", 2);
+    CHECK(m == n + strlen(suffix) && m <= sizeof(after));
+    return memcmp(before, after, n - 1) || memcmp(after + n - 1, suffix, strlen(suffix) + 1);
 }
 #endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    int expect_ok = strcmp(argv[1], "ok") == 0;
-    long r = wali_syscall_chdir(argv[2]);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
-}

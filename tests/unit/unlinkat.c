@@ -1,100 +1,52 @@
-// CMD: setup="dir_with_file:/tmp/ula_a"     args="file_relative /tmp/ula_a" cleanup="dir_with_file:/tmp/ula_a"
-// CMD: setup="dir_with_subdir:/tmp/ula_b"   args="dir_relative  /tmp/ula_b" cleanup="dir_with_subdir:/tmp/ula_b"
-// CMD: setup="dir:/tmp/ula_c"               args="missing       /tmp/ula_c" cleanup="dir:/tmp/ula_c"
+// args="fd flags path error"  cleanup="error removed"
+// CMD: args="42 0 absent 2" cleanup="2 -"               # missing (DIR_FD, ENOENT)
+// CMD: args="42 0 file/child 20" cleanup="20 -"         # not_dir (DIR_FD, ENOTDIR)
+// CMD: args="42 0 loop/child 40" cleanup="40 -"         # loop_parent (DIR_FD, ELOOP)
+// CMD: args="42 0 file 0" cleanup="0 dir/file"          # regular (DIR_FD)
+// CMD: args="42 0 dangling 0" cleanup="0 dir/dangling"  # dangling (DIR_FD)
+// CMD: args="42 0 link 0" cleanup="0 dir/link"          # symlink (DIR_FD)
+// CMD: args="42 0 loop 0" cleanup="0 dir/loop"          # self_loop (DIR_FD)
+// CMD: args="42 0 fifo 0" cleanup="0 dir/fifo"          # fifo (DIR_FD)
+// CMD: args="42 0 empty 21" cleanup="21 -"              # directory (DIR_FD, EISDIR)
+// CMD: args="42 0 file/ 20" cleanup="20 -"              # slash (DIR_FD, ENOTDIR)
+// CMD: args="42 512 empty 0" cleanup="0 dir/empty"      # remove_dir (DIR_FD, AT_REMOVEDIR)
+// CMD: args="42 512 file 20" cleanup="20 -"             # remove_file (DIR_FD, AT_REMOVEDIR, ENOTDIR)
+// CMD: args="-100 512 dir 39" cleanup="39 -"            # nonempty (AT_FDCWD, AT_REMOVEDIR, ENOTEMPTY)
+// CMD: args="42 -1 file 22" cleanup="22 -"              # bad_flags (DIR_FD, EINVAL)
+// CMD: args="-1 0 file 9" cleanup="9 -"                 # bad_fd (EBADF)
+// CMD: args="43 0 file 20" cleanup="20 -"               # file_fd (FILE_FD, ENOTDIR)
 
-#define _GNU_SOURCE
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-#ifndef AT_REMOVEDIR
-#define AT_REMOVEDIR 0x200
-#endif
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_unlinkat")))
-long __imported_wali_unlinkat(int dirfd, const char *pathname, int flags);
-int wali_unlinkat(int d, const char *p, int f) { return (int)__imported_wali_unlinkat(d, p, f); }
-#else
-#include <sys/syscall.h>
-int wali_unlinkat(int d, const char *p, int f) { return syscall(SYS_unlinkat, d, p, f); }
-#endif
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <sys/stat.h>
-#include <stdio.h>
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "dir:", 4)) {
-        rmdir(argv[0] + 4);
-        return mkdir(argv[0] + 4, 0755);
-    }
-    if (!strncmp(argv[0], "dir_with_file:", 14)) {
-        const char *dir = argv[0] + 14;
-        char buf[256];
-        snprintf(buf, sizeof(buf), "%s/f1", dir);
-        unlink(buf); rmdir(dir);
-        if (mkdir(dir, 0755) != 0) return -1;
-        int fd = open(buf, O_WRONLY | O_CREAT, 0644);
-        if (fd >= 0) close(fd);
-    }
-    if (!strncmp(argv[0], "dir_with_subdir:", 16)) {
-        const char *dir = argv[0] + 16;
-        char buf[256];
-        snprintf(buf, sizeof(buf), "%s/sub", dir);
-        rmdir(buf); rmdir(dir);
-        if (mkdir(dir, 0755) != 0) return -1;
-        return mkdir(buf, 0755);
-    }
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) {
-        if (!strncmp(argv[i], "dir_with_file:", 14)) {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "%s/f1", argv[i] + 14);
-            unlink(buf); rmdir(argv[i] + 14);
-        } else if (!strncmp(argv[i], "dir_with_subdir:", 16)) {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "%s/sub", argv[i] + 16);
-            rmdir(buf); rmdir(argv[i] + 16);
-        } else if (!strncmp(argv[i], "dir:", 4)) {
-            rmdir(argv[i] + 4);
-        } else {
-            unlink(argv[i]);
-        }
+    CHECK(argc == 2);
+    int error = ARG(0);
+    const char *removed = optional_arg(argv[1]);
+    if (removed) CHECK(missing(removed));
+    if (error) {
+        struct stat st;
+        CHECK(lstat("dir/empty", &st) == 0 && S_ISDIR(st.st_mode));
+        CHECK(same_node("dir/file", "dir/hard") && has_target("dir/subdir", "empty"));
     }
-    return 0;
+    CHECK(check_file("dir/hard", DATA, 4) == 0);
+    struct stat st;
+    CHECK(stat("dir/hard", &st) == 0);
+    return st.st_nlink != (removed && !strcmp(removed, "dir/file") ? 1 : 2);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_unlinkat") long do_unlinkat(int, const char *, int);
+#else
+#define do_unlinkat(...) syscall(SYS_unlinkat, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *dir = argv[2];
-
-    int dirfd = wali_syscall_open(dir, O_RDONLY | O_DIRECTORY, 0);
-    if (dirfd < 0) return -1;
-
-    long r;
-    int expect_ok = 1;
-    if (!strcmp(mode, "file_relative")) {
-        r = wali_unlinkat(dirfd, "f1", 0);
-    } else if (!strcmp(mode, "dir_relative")) {
-        r = wali_unlinkat(dirfd, "sub", AT_REMOVEDIR);
-    } else if (!strcmp(mode, "missing")) {
-        r = wali_unlinkat(dirfd, "no_such_file", 0);
-        expect_ok = 0;
-    } else {
-        wali_syscall_close(dirfd);
-        return -1;
-    }
-
-    wali_syscall_close(dirfd);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int fd = ARG(1);
+    int flags = ARG(2);
+    const char *path = argv[3];
+    int error = ARG(4);
+    return result(do_unlinkat(fd, path, flags)) != -error;
 }
+#endif

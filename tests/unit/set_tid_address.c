@@ -1,35 +1,29 @@
-// CMD: args="basic"
-// CMD: args="idempotent"
+// args="reset"
+// CMD: args="0"  # replace
+// CMD: args="1"  # clear
 
-#include "wali_start.c"
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_set_tid_address")))
-long __imported_wali_set_tid_address(int *tidptr);
-long wali_set_tid_address(int *tidptr) { return __imported_wali_set_tid_address(tidptr); }
-#else
-#include <sys/syscall.h>
-long wali_set_tid_address(int *tidptr) { return syscall(SYS_set_tid_address, tidptr); }
-#endif
+#include "test_args.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    set_numeric_arg(syscall(SYS_gettid));
+    return 0;
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_set_tid_address") long set_tid(int *);
+#else
+#define set_tid(ptr) syscall(SYS_set_tid_address, ptr)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "basic";
-
-    int storage = 0;
-    long tid = wali_set_tid_address(&storage);
-    if (tid <= 0) return -1;
-
-    if (!strcmp(mode, "idempotent")) {
-        // Calling again must return the same tid.
-        long tid2 = wali_set_tid_address(&storage);
-        return (tid == tid2) ? 0 : -1;
-    }
-    return 0;
+    CHECK(test_init_args() == 0 && argc == 3);
+    int reset = ARG(1);
+    long tid = numeric_arg(argv[2]);
+    static int a = 123, b = 456;
+    CHECK(tid > 0 && set_tid(&a) == tid);
+    CHECK(set_tid(reset ? NULL : &b) == tid);
+    // Registration must not clear the word before thread exit.
+    return a != 123 || b != 456;
 }
+#endif

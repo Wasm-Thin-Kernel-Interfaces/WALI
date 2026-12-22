@@ -1,57 +1,52 @@
-// CMD: setup="/tmp/statx_a"  args="ok      /tmp/statx_a"   cleanup="/tmp/statx_a"
-// CMD:                        args="missing /tmp/statx_no"  cleanup=""
+// args="fd path flags mask error type size"
+// CMD: args="42 file 0 2047 0 32768 4"         # basic (DIR_FD, BASIC, S_IFREG)
+// CMD: args="42 link 0 513 0 32768 4"          # follow (DIR_FD, TYPE_SIZE, S_IFREG)
+// CMD: args="42 link 256 513 0 40960 4"        # nofollow (DIR_FD, AT_SYMLINK_NOFOLLOW, TYPE_SIZE, S_IFLNK)
+// CMD: args="43 '' 4096 513 0 32768 4"         # empty_path (FILE_FD, AT_EMPTY_PATH, TYPE_SIZE, S_IFREG)
+// CMD: args="-100 dir/empty 0 513 0 16384 -1"  # directory (AT_FDCWD, TYPE_SIZE, S_IFDIR)
+// CMD: args="42 absent 0 2047 2 0 0"           # missing (DIR_FD, BASIC, ENOENT)
+// CMD: args="42 file 0 2147483648 22 0 0"      # reserved (DIR_FD, EINVAL)
+// CMD: args="42 file -1 2047 22 0 0"           # bad_flags (DIR_FD, BASIC, EINVAL)
+// CMD: args="-1 file 0 2047 9 0 0"             # bad_fd (BASIC, EBADF)
+// CMD: args="43 file 0 2047 20 0 0"            # not_dir (FILE_FD, BASIC, ENOTDIR)
+// CMD: args="42 loop 0 2047 40 0 0"            # loop (DIR_FD, BASIC, ELOOP)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-#ifndef STATX_ALL
-#define STATX_ALL 0x00000fffU
-#endif
+// Linux statx has a fixed layout. WALI musl does not declare struct statx.
+enum { BASIC = 0x7ff, TYPE_SIZE = 0x201 };
+struct statx_buffer {
+    uint32_t mask, block_size;
+    uint64_t attributes;
+    uint32_t links, uid, gid;
+    uint16_t mode, pad;
+    uint64_t ino, size;
+    unsigned char rest[208];
+};
+_Static_assert(sizeof(struct statx_buffer) == 256, "Incorrect statx buffer size");
 
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_statx")))
-long __imported_wali_statx(int dirfd, const char *pathname, int flags, unsigned int mask, void *statxbuf);
-int wali_statx(int d, const char *p, int f, unsigned int m, void *b) {
-    return (int)__imported_wali_statx(d, p, f, m, b);
-}
+WALI_IMPORT("SYS_statx") long do_statx(int, const char *, int, unsigned, void *);
 #else
-#include <sys/syscall.h>
-#ifndef SYS_statx
-#define SYS_statx 332
-#endif
-int wali_statx(int d, const char *p, int f, unsigned int m, void *b) {
-    return syscall(SYS_statx, d, p, f, m, b);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) close(fd);
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
-}
+#define do_statx(...) syscall(SYS_statx, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
+    CHECK(test_init_args() == 0 && argc == 8);
+    int fd = ARG(1);
     const char *path = argv[2];
-
-    char buf[256];
-    memset(buf, 0, sizeof(buf));
-    long r = wali_statx(AT_FDCWD, path, 0, STATX_ALL, buf);
-    if (!strcmp(mode, "missing")) return (r < 0) ? 0 : -1;
-    if (!strcmp(mode, "ok"))      return (r == 0) ? 0 : -1;
-    return -1;
+    int flags = ARG(3);
+    unsigned input_mask = ARG(4);
+    int error = ARG(5);
+    int type = ARG(6);
+    int length_arg = ARG(7);
+    struct statx_buffer st = {0};
+    CHECK(result(do_statx(fd, path, flags, input_mask, &st)) == -error);
+    if (error) return 0;
+    CHECK((st.mask & TYPE_SIZE) == TYPE_SIZE && (st.mode & S_IFMT) == type);
+    if (length_arg >= 0) CHECK(st.size == length_arg);
+    if (input_mask == BASIC) CHECK(st.links == 2 && (st.mode & 0777) == 0640);
+    return 0;
 }
+#endif

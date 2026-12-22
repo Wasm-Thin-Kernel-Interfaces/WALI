@@ -20,17 +20,34 @@ jobs:
         with:
           submodules: false
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/local/share/powershell "$AGENT_TOOLSDIRECTORY"
-          df -h /
-
       - name: Install dependencies
         run: sudo ./install-deps.sh
 
+      - name: Cache slim LLVM toolchain
+        uses: actions/cache@v6
+        with:
+          path: build/llvm
+          key: llvm-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains/wali.toml') }}
+
       - name: Run quick setup (toolchains, runtime, compiler, libc)
         run: ./quick_setup.sh
+
+      - name: Get Rust nightly manifest hash
+        id: nightly
+        run: |
+          manifest=$(curl -fsSL https://static.rust-lang.org/dist/channel-rust-nightly.toml.sha256)
+          echo "hash=${manifest%% *}" >> "$GITHUB_OUTPUT"
+
+      # Restore rust-src with target so fresh source timestamps don't force a std rebuild.
+      - name: Cache Rust nightly and build-std
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/nightly-*
+            ~/.rustup/update-hashes/nightly-*
+            ~/.cargo/registry
+            compiler_ports/tests/rust/target
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.nightly.outputs.hash }}
 
       - name: Install nightly with rust-src
         run: make rustc

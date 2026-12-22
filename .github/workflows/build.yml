@@ -21,6 +21,12 @@ jobs:
       - name: Install dependencies
         run: sudo ./install-deps.sh
 
+      - name: Cache slim LLVM toolchain
+        uses: actions/cache@v6
+        with:
+          path: build/llvm
+          key: llvm-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains/wali.toml') }}
+
       - name: Run quick setup (toolchains, runtime, compiler, libc)
         run: ./quick_setup.sh
 

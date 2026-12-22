@@ -176,7 +176,9 @@ endif
 
 .ONESHELL:
 iwasm: | iwasm_build_dir
+	set -e
 	cmake -S $(IWASM_SOURCE_DIR) -B $(WALI_IWASM_BUILD_DIR) -GNinja -DCMAKE_BUILD_TYPE=$(BUILD) \
+		-DCMAKE_C_COMPILER=gcc -DCMAKE_ASM_COMPILER=gcc \
 		$(IWASM_WAMR_COMMON_FLAGS) $(IWASM_WAMR_MODE_FLAGS)
 	ninja -C $(WALI_IWASM_BUILD_DIR)
 	ln -sf $(WALI_IWASM_BUILD_DIR)/iwasm .

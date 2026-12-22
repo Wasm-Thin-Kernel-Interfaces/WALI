@@ -1,44 +1,39 @@
-// CMD: setup="clean /tmp/mkdir_a"   args="ok      /tmp/mkdir_a"   cleanup="/tmp/mkdir_a"
-// CMD: setup="create /tmp/mkdir_b"  args="exists  /tmp/mkdir_b"  cleanup="/tmp/mkdir_b"
-// CMD:                                args="no_parent /tmp/mkdir_p/c" cleanup=""
-// CMD: setup="clean /tmp/mkdir_d"   args="mode    /tmp/mkdir_d"   cleanup="0700 /tmp/mkdir_d"
+// args="path mode error"  cleanup="mode created"
+// CMD: args="dir/new 511 0" cleanup="511 dir/new"                     # masked (0777)
+// CMD: args="dir/new 0 0" cleanup="0 dir/new"                         # no_mode
+// CMD: args="dir/new 1023 0" cleanup="1023 dir/new"                   # sticky (01777)
+// CMD: args="dir/new/ 448 0" cleanup="448 dir/new"                    # slash (0700)
+// CMD: args="dir/subdir/nested 457 0" cleanup="457 dir/empty/nested"  # via_link (0711)
+// CMD: args="dir/file 448 17" cleanup="448 -"                         # regular (0700, EEXIST)
+// CMD: args="dir/empty 448 17" cleanup="448 -"                        # existing (0700, EEXIST)
+// CMD: args="dir/dangling 448 17" cleanup="448 -"                     # dangling (0700, EEXIST)
+// CMD: args="dir/absent/child 448 2" cleanup="448 -"                  # missing (0700, ENOENT)
+// CMD: args="dir/file/child 448 20" cleanup="448 -"                   # not_dir (0700, ENOTDIR)
+// CMD: args="dir/loop/child 448 40" cleanup="448 -"                   # loop (0700, ELOOP)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <string.h>
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <stdlib.h>
-int test_setup(int argc, char **argv) {
-    if (argc < 2) return 0;
-    if (!strcmp(argv[0], "create"))     mkdir(argv[1], 0755);
-    else if (!strcmp(argv[0], "clean")) rmdir(argv[1]);
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    if (argc == 0) return 0;
-    if (argc == 1) { rmdir(argv[0]); return 0; }
-    // 2 args: expected_mode path — verify the dir we made has the right mode.
-    long expected = strtol(argv[0], NULL, 8);
-    const char *path = argv[1];
+    CHECK(argc == 2);
+    int mode = ARG(0);
+    const char *created = optional_arg(argv[1]);
     struct stat st;
-    int ok = (stat(path, &st) == 0) && S_ISDIR(st.st_mode) && ((st.st_mode & 0777) == (mode_t)expected);
-    rmdir(path);
-    return ok ? 0 : -1;
+    if (!created) {
+        CHECK(missing("dir/new") && missing("new"));
+        CHECK(has_target("dir/dangling", "absent"));
+        return check_file("dir/file", DATA, 4);
+    }
+    CHECK(lstat(created, &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK((st.st_mode & 01777) == (mode & ~0027));
+    return chmod(created, 0700);
+}
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 4);
+    const char *path = argv[1];
+    int mode = ARG(2);
+    int error = ARG(3);
+    return result(wali_syscall_mkdir(path, mode)) != -error;
 }
 #endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    int permission = !strcmp(mode, "mode") ? 0700 : 0755;
-    int expect_ok = !strcmp(mode, "ok") || !strcmp(mode, "mode");
-
-    long r = wali_syscall_mkdir(path, permission);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
-}

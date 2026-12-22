@@ -1,60 +1,39 @@
-// CMD: args="nonblock"
-// CMD: args="cloexec"
-// CMD: args="semaphore"
-// CMD: args="nonblock_empty_read"
+// args="initial flags error"
+// CMD: args="3 0 0"              # defaults
+// CMD: args="1 524288 0"         # cloexec (EFD_CLOEXEC)
+// CMD: args="0 2048 0"           # empty (EFD_NONBLOCK)
+// CMD: args="3 2048 0"           # drain (EFD_NONBLOCK)
+// CMD: args="3 1 0"              # semaphore (EFD_SEMAPHORE)
+// CMD: args="2 526337 0"         # combined (EFD_SEMAPHORE|EFD_CLOEXEC|EFD_NONBLOCK)
+// CMD: args="4294967295 2048 0"  # overflow (UINT32_MAX, EFD_NONBLOCK)
+// CMD: args="0 1024 22"          # bad_flags (O_APPEND, EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/eventfd.h>
-#include <fcntl.h>
-#include <stdint.h>
-#include <string.h>
 
 #ifdef __wasm__
-WALI_IMPORT("SYS_eventfd2") long wali_syscall_eventfd2(unsigned int initval, int flags);
-int wali_eventfd2(unsigned int initval, int flags) { return (int)wali_syscall_eventfd2(initval, flags); }
+WALI_IMPORT("SYS_eventfd2") long make_event(unsigned, int);
 #else
-#include <sys/syscall.h>
-int wali_eventfd2(unsigned int initval, int flags) { return syscall(SYS_eventfd2, initval, flags); }
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define make_event(...) syscall(SYS_eventfd2, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "nonblock";
-
-    unsigned int initval = 5;
-    int flags = 0;
-    if (!strcmp(mode, "nonblock"))             flags = EFD_NONBLOCK;
-    else if (!strcmp(mode, "cloexec"))         flags = EFD_CLOEXEC;
-    else if (!strcmp(mode, "semaphore"))       { flags = EFD_SEMAPHORE; initval = 3; }
-    else if (!strcmp(mode, "nonblock_empty_read")) { flags = EFD_NONBLOCK; initval = 0; }
-    else return -1;
-
-    int efd = wali_eventfd2(initval, flags);
-    if (efd < 0) return -1;
-
-    int ret = -1;
-    uint64_t val;
-
-    if (!strcmp(mode, "nonblock")) {
-        if (wali_syscall_read(efd, &val, sizeof(val)) == sizeof(val) && val == 5) ret = 0;
-    } else if (!strcmp(mode, "cloexec")) {
-        long fdflags = wali_syscall_fcntl(efd, F_GETFD, 0);
-        if (fdflags >= 0 && (fdflags & FD_CLOEXEC)) ret = 0;
-    } else if (!strcmp(mode, "semaphore")) {
-        // Each read returns 1 (semaphore mode).
-        if (wali_syscall_read(efd, &val, sizeof(val)) != sizeof(val) || val != 1) goto out;
-        if (wali_syscall_read(efd, &val, sizeof(val)) != sizeof(val) || val != 1) goto out;
-        ret = 0;
-    } else if (!strcmp(mode, "nonblock_empty_read")) {
-        // Empty + non-blocking → read fails with EAGAIN.
-        if (wali_syscall_read(efd, &val, sizeof(val)) < 0) ret = 0;
+    CHECK(test_init_args() == 0 && argc == 4);
+    unsigned initial = ARG(1);
+    int flags = ARG(2);
+    int error = ARG(3);
+    long fd = result(make_event(initial, flags));
+    if (error) return fd != -error;
+    CHECK(fd >= 0);
+    CHECK(wali_syscall_fcntl(fd, F_GETFD, 0) == (flags & EFD_CLOEXEC ? FD_CLOEXEC : 0));
+    uint64_t value = UINT64_MAX - 1;
+    if (initial == UINT32_MAX) CHECK(result(wali_syscall_write(fd, &value, 8)) == -EAGAIN);
+    int semaphore = flags & EFD_SEMAPHORE;
+    unsigned reads = semaphore ? initial : !!initial;
+    for (unsigned i = 0; i < reads; i++) {
+        CHECK(wali_syscall_read(fd, &value, 8) == 8);
+        CHECK(value == (semaphore ? 1 : initial));
     }
-out:
-    wali_syscall_close(efd);
-    return ret;
+    if (flags & EFD_NONBLOCK) CHECK(result(wali_syscall_read(fd, &value, 8)) == -EAGAIN);
+    return 0;
 }

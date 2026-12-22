@@ -1,55 +1,33 @@
-// CMD: args="backlog_5"
-// CMD: args="backlog_0"
-// CMD: args="bad_fd"
-// CMD: args="udp"
+// setup="fd"  args="fd backlog error"
+// CMD: setup="42" args="42 5 0"   # autobind (TCP)
+// CMD: setup="42" args="42 0 0"   # zero (TCP)
+// CMD: setup="46" args="46 10 0"  # relisten (LISTENER)
+// CMD: setup="48" args="48 1 22"  # connected (SERVER, EINVAL)
+// CMD: setup="44" args="44 1 22"  # unbound_unix (LOCAL, EINVAL)
+// CMD: setup="43" args="43 1 95"  # datagram (UDP, EOPNOTSUPP)
+// CMD: setup="45" args="45 1 88"  # regular (REGULAR, ENOTSOCK)
+// CMD: setup="-1" args="-1 1 9"   # invalid_fd (EBADF)
 
-#include "wali_start.c"
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_listen")))
-long __imported_wali_listen(int sockfd, int backlog);
-int wali_listen(int sockfd, int backlog) { return (int)__imported_wali_listen(sockfd, backlog); }
-#else
-#include <sys/syscall.h>
-int wali_listen(int sockfd, int backlog) { return syscall(SYS_listen, sockfd, backlog); }
-#endif
+#include "socket_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "backlog_5";
-
-    if (!strcmp(mode, "bad_fd")) {
-        long r = wali_listen(99999, 5);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int type = !strcmp(mode, "udp") ? SOCK_DGRAM : SOCK_STREAM;
-    int fd = wali_syscall_socket(AF_INET, type, 0);
-    if (fd < 0) return -1;
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (wali_syscall_bind(fd, &addr, sizeof(addr)) != 0) { wali_syscall_close(fd); return -1; }
-
-    int backlog = 5;
-    int expect_ok = 1;
-    if (!strcmp(mode, "backlog_0")) backlog = 0;
-    else if (!strcmp(mode, "udp"))  expect_ok = 0;  // listen on UDP must fail.
-
-    long r = wali_listen(fd, backlog);
-    wali_syscall_close(fd);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int fd = ARG(0);
+    if (fd == LISTENER || fd == SERVER) return setup_listener(1, 1);
+    return setup_sockets();
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 4);
+    int fd = ARG(1);
+    int backlog = ARG(2);
+    int error = ARG(3);
+    CHECK(result(wali_syscall_listen(fd, backlog)) == -error);
+    if (error) return 0;
+    int accepting = 0;
+    socklen_t len = sizeof(accepting);
+    CHECK(get_option(fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &len) == 0);
+    return accepting != 1 || len != sizeof(accepting);
+}
+#endif

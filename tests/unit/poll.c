@@ -1,64 +1,47 @@
-// CMD: args="empty_timeout"
-// CMD: args="ready_after_write"
-// CMD: args="timeout_zero"
-// CMD: args="nfds_zero"
+// setup="state"  args="fd events expected nfds timeout"
+// CMD: setup="0" args="42 1 0 1 1"   # empty (EMPTY, READER, POLLIN)
+// CMD: setup="1" args="42 1 1 1 0"   # readable (READY, READER, POLLIN)
+// CMD: setup="0" args="43 4 4 1 0"   # writable (EMPTY, WRITER, POLLOUT)
+// CMD: setup="1" args="42 4 0 1 0"   # masked (READY, READER, POLLOUT)
+// CMD: setup="2" args="42 0 16 1 0"  # hangup (HANGUP, READER, POLLHUP)
+// CMD: setup="3" args="42 1 17 1 0"  # buffered (BUFFERED, READER, POLLIN, POLLIN|POLLHUP)
+// CMD: setup="0" args="44 0 8 1 0"   # broken (EMPTY, CLOSED_WRITER, POLLERR)
+// CMD: setup="0" args="-1 1 0 1 0"   # ignored (EMPTY, POLLIN)
+// CMD: setup="0" args="63 0 32 1 0"  # invalid (EMPTY, INVALID, POLLNVAL)
+// CMD: setup="0" args="42 1 0 0 1"   # no_fds (EMPTY, READER, POLLIN)
+// CMD: setup="1" args="42 1 1 2 0"   # duplicate (READY, READER, POLLIN)
+// CMD: setup="1" args="42 1 1 1 -1"  # no_timeout (READY, READER, POLLIN)
 
-#include "wali_start.c"
+#include "ready_fds.h"
 #include <poll.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_poll")))
-long __imported_wali_poll(struct pollfd *fds, nfds_t nfds, int timeout);
-int wali_poll(struct pollfd *fds, nfds_t nfds, int timeout) { return (int)__imported_wali_poll(fds, nfds, timeout); }
-#else
-#include <sys/syscall.h>
-int wali_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
-#ifdef SYS_poll
-    return syscall(SYS_poll, fds, nfds, timeout);
-#else
-    struct timespec ts = {timeout / 1000, (timeout % 1000) * 1000000L};
-    return syscall(SYS_ppoll, fds, nfds, timeout >= 0 ? &ts : NULL, NULL, 0);
-#endif
-}
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    enum state state = ARG(0);
+    return setup_pipe(state);
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_poll") long wait_fds(struct pollfd *, nfds_t, int);
+#else
+#define wait_fds poll
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "empty_timeout";
-
-    if (!strcmp(mode, "nfds_zero")) {
-        // poll(NULL, 0, 5) is a portable sleep-for-5ms with no fds.
-        long r = wali_poll(NULL, 0, 5);
-        return (r == 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 6);
+    int source_fd = ARG(1);
+    int arg_events = ARG(2);
+    int expected = ARG(3);
+    int nfds = ARG(4);
+    int timeout = ARG(5);
+    struct pollfd p[2] = {{source_fd, arg_events, -1}, {source_fd, arg_events, -1}};
+    long n = result(wait_fds(p, nfds, timeout));
+    CHECK(n == (expected ? nfds : 0));
+    for (int i = 0; i < 2; i++) {
+        CHECK(p[i].fd == source_fd && p[i].events == arg_events);
+        CHECK(p[i].revents == (i < nfds ? expected : -1));
     }
-
-    int pfd[2];
-    if (wali_syscall_pipe2(pfd, 0) != 0) return -1;
-    struct pollfd p = { .fd = pfd[0], .events = POLLIN, .revents = 0 };
-    int ret = -1;
-
-    if (!strcmp(mode, "empty_timeout")) {
-        // Empty pipe + 10ms timeout → returns 0.
-        long r = wali_poll(&p, 1, 10);
-        ret = (r == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "timeout_zero")) {
-        // Non-blocking poll on empty pipe → returns 0 immediately.
-        long r = wali_poll(&p, 1, 0);
-        ret = (r == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "ready_after_write")) {
-        if (wali_syscall_write(pfd[1], "X", 1) != 1) goto out;
-        long r = wali_poll(&p, 1, 100);
-        ret = (r == 1 && (p.revents & POLLIN)) ? 0 : -1;
-    }
-
-out:
-    wali_syscall_close(pfd[0]);
-    wali_syscall_close(pfd[1]);
-    return ret;
+    return 0;
 }
+#endif

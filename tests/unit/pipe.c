@@ -1,63 +1,46 @@
-// CMD: args="basic"
-// CMD: args="empty_read_after_close"
-// CMD: args="bad_arg"
+// args="mode"
+// CMD: args="0"  # binary (TRANSFER)
+// CMD: args="1"  # split_reads (SPLIT)
+// CMD: args="2"  # join_writes (CONCAT)
+// CMD: args="3"  # empty_eof (EOF_EMPTY)
+// CMD: args="4"  # drain_eof (EOF_BUFFERED)
+// CMD: args="5"  # read_writer (READ_WRONG)
+// CMD: args="6"  # write_reader (WRITE_WRONG)
+// CMD: args="7"  # null_output (NULL_OUT)
 
-#include "wali_start.c"
-#include <string.h>
+#include "test_args.h"
 
+enum { TRANSFER, SPLIT, CONCAT, EOF_EMPTY, EOF_BUFFERED, READ_WRONG, WRITE_WRONG, NULL_OUT };
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_pipe")))
-long __imported_wali_pipe(int *pipefd);
-int wali_pipe(int *pipefd) { return (int)__imported_wali_pipe(pipefd); }
+WALI_IMPORT("SYS_pipe") long create_pipe(int *);
+#elif defined(SYS_pipe)
+#define create_pipe(fds) syscall(SYS_pipe, fds)
 #else
-#include <sys/syscall.h>
-int wali_pipe(int *pipefd) {
-#ifdef SYS_pipe
-    return syscall(SYS_pipe, pipefd);
-#else
-    return syscall(SYS_pipe2, pipefd, 0);
-#endif
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define create_pipe(fds) syscall(SYS_pipe2, fds, 0)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "basic";
-
-    if (!strcmp(mode, "bad_arg")) {
-        // pipe(NULL) → EFAULT. Some kernels may segfault before; treat any
-        // non-zero result as expected.
-        long r = wali_pipe(NULL);
-        return (r != 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 2);
+    int mode = ARG(1);
+    int fd[2] = {-1, -1};
+    char buf[5] = {0};
+    const char data[] = "a\0bc";
+    if (mode == NULL_OUT) return result(create_pipe(NULL)) != -EFAULT;
+    CHECK(create_pipe(fd) == 0 && fd[0] >= 0 && fd[1] >= 0 && fd[0] != fd[1]);
+    if (mode == READ_WRONG) return result(wali_syscall_read(fd[1], buf, 1)) != -EBADF;
+    if (mode == WRITE_WRONG) return result(wali_syscall_write(fd[0], data, 1)) != -EBADF;
+    if (mode == CONCAT) {
+        CHECK(wali_syscall_write(fd[1], data, 1) == 1);
+        CHECK(wali_syscall_write(fd[1], data + 1, 3) == 3);
+    } else if (mode != EOF_EMPTY) CHECK(wali_syscall_write(fd[1], data, 4) == 4);
+    if (mode == EOF_EMPTY || mode == EOF_BUFFERED) {
+        CHECK(wali_syscall_close(fd[1]) == 0);
+        if (mode == EOF_BUFFERED)
+            CHECK(wali_syscall_read(fd[0], buf, 5) == 4 && !memcmp(buf, data, 4));
+        return wali_syscall_read(fd[0], buf, 1) != 0;
     }
-
-    int pipefd[2];
-    if (wali_pipe(pipefd) != 0) return -1;
-
-    int ret = -1;
-    if (!strcmp(mode, "basic")) {
-        const char *msg = "PIPE";
-        if (wali_syscall_write(pipefd[1], msg, 4) != 4) goto out;
-        char buf[8] = {0};
-        if (wali_syscall_read(pipefd[0], buf, 4) != 4) goto out;
-        ret = (memcmp(buf, msg, 4) == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "empty_read_after_close")) {
-        // Close write end → read returns 0 (EOF).
-        wali_syscall_close(pipefd[1]);
-        char buf[1];
-        long r = wali_syscall_read(pipefd[0], buf, 1);
-        ret = (r == 0) ? 0 : -1;
-        wali_syscall_close(pipefd[0]);
-        return ret;
-    }
-
-out:
-    wali_syscall_close(pipefd[0]);
-    wali_syscall_close(pipefd[1]);
-    return ret;
+    int first = mode == SPLIT ? 2 : 0;
+    if (first) CHECK(wali_syscall_read(fd[0], buf, first) == first);
+    CHECK(wali_syscall_read(fd[0], buf + first, 5 - first) == 4 - first);
+    return memcmp(buf, data, 5) != 0;
 }

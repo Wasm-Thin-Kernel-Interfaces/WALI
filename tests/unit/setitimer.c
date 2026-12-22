@@ -1,74 +1,49 @@
-// CMD: args="set_real"
-// CMD: args="disable"
-// CMD: args="get_old"
-// CMD: args="bad_which"
+// setup="timer"  args="timer interval seconds usec error"
+// CMD: setup="0" args="0 0 60 0 0"        # one_shot (ITIMER_REAL)
+// CMD: setup="0" args="0 4 60 0 0"        # periodic (ITIMER_REAL)
+// CMD: setup="0" args="0 0 0 0 0"         # disarm (ITIMER_REAL)
+// CMD: setup="1" args="1 2 60 0 0"        # user_time (ITIMER_VIRTUAL)
+// CMD: setup="2" args="2 3 60 0 0"        # profiling (ITIMER_PROF)
+// CMD: setup="-1" args="-1 0 60 0 22"     # invalid (EINVAL)
+// CMD: setup="0" args="0 0 -1 0 22"       # negative (ITIMER_REAL, EINVAL)
+// CMD: setup="0" args="0 -1 60 0 22"      # bad_period (ITIMER_REAL, EINVAL)
+// CMD: setup="0" args="0 0 0 1000000 22"  # usec_range (ITIMER_REAL, EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/time.h>
-#include <signal.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_setitimer")))
-long __imported_wali_setitimer(int which, const struct itimerval *new_value, struct itimerval *old_value);
-__attribute__((__import_module__("wali"), __import_name__("SYS_rt_sigaction")))
-long __imported_wali_rt_sigaction(int signum, const struct sigaction *act, struct sigaction *oldact, size_t sigsetsize);
-int wali_setitimer(int w, const struct itimerval *n, struct itimerval *o) { return (int)__imported_wali_setitimer(w, n, o); }
-int wali_rt_sigaction(int s, const struct sigaction *a, struct sigaction *o, size_t sz) { return (int)__imported_wali_rt_sigaction(s, a, o, sz); }
-#else
-#include <sys/syscall.h>
-int wali_setitimer(int w, const struct itimerval *n, struct itimerval *o) { return syscall(SYS_setitimer, w, n, o); }
-int wali_rt_sigaction(int s, const struct sigaction *a, struct sigaction *o, size_t sz) { return syscall(SYS_rt_sigaction, s, a, o, sz); }
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int timer = ARG(0);
+    if (timer < 0) return 0;
+    struct itimerval initial = {{7, 0}, {120, 0}};
+    return setitimer(timer, &initial, NULL);
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_setitimer") long change(int, const struct itimerval *, struct itimerval *);
+#else
+#define change(...) syscall(SYS_setitimer, __VA_ARGS__)
 #endif
 
-static void install_ignore_for_sigalrm(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = SIG_IGN;
-    wali_rt_sigaction(SIGALRM, &sa, NULL, sizeof(sigset_t));
-}
-
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "set_real";
-
-    if (!strcmp(mode, "bad_which")) {
-        struct itimerval it = {{0, 0}, {0, 0}};
-        long r = wali_setitimer(9999, &it, NULL);
-        return (r < 0) ? 0 : -1;
-    }
-
-    install_ignore_for_sigalrm();
-    struct itimerval it;
-    memset(&it, 0, sizeof(it));
-
-    if (!strcmp(mode, "set_real")) {
-        it.it_value.tv_usec = 10000;  // 10ms
-        long r = wali_setitimer(ITIMER_REAL, &it, NULL);
-        // Disable.
-        struct itimerval off = {{0, 0}, {0, 0}};
-        wali_setitimer(ITIMER_REAL, &off, NULL);
-        return (r == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "disable")) {
-        // Disabling an inactive timer must succeed.
-        long r = wali_setitimer(ITIMER_REAL, &it, NULL);
-        return (r == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "get_old")) {
-        // Set, then set again capturing old_value, verify old reflects prior setting.
-        it.it_value.tv_sec = 10; it.it_value.tv_usec = 0;
-        if (wali_setitimer(ITIMER_REAL, &it, NULL) != 0) return -1;
-        struct itimerval off = {{0, 0}, {0, 0}}, old;
-        memset(&old, 0, sizeof(old));
-        if (wali_setitimer(ITIMER_REAL, &off, &old) != 0) return -1;
-        // old should report a remaining time within 10s.
-        return (old.it_value.tv_sec >= 0 && old.it_value.tv_sec <= 10) ? 0 : -1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 6);
+    int timer = ARG(1);
+    int interval = ARG(2);
+    int arg_seconds = ARG(3);
+    int usec = ARG(4);
+    int error = ARG(5);
+    struct itimerval request = {{interval, 0}, {arg_seconds, usec}};
+    struct itimerval off = {0}, old = {0};
+    CHECK(result(change(timer, &request, &old)) == -error);
+    if (timer < 0) return 0;
+    if (!error) CHECK(old.it_interval.tv_sec == 7 && old.it_value.tv_sec > 0);
+    CHECK(change(timer, &off, &old) == 0);
+    CHECK(old.it_interval.tv_sec == (error ? 7 : interval));
+    if (!error && !arg_seconds) return old.it_value.tv_sec || old.it_value.tv_usec;
+    // CPU timers can include one additional scheduler tick.
+    int seconds = error ? 120 : arg_seconds;
+    return old.it_value.tv_sec <= seconds - 30 || old.it_value.tv_sec > seconds + 1;
 }
+#endif

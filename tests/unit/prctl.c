@@ -1,43 +1,36 @@
-// CMD: args="set_get_name"
-// CMD: args="bad_option"
+// args="option input expected"
+// CMD: args="15 wali wali"                         # simple (PR_SET_NAME)
+// CMD: args="15 '' ''"                             # clear (PR_SET_NAME)
+// CMD: args="15 123456789abcdef 123456789abcdef"   # exact (PR_SET_NAME)
+// CMD: args="15 123456789abcdefg 123456789abcdef"  # truncate (PR_SET_NAME)
+// CMD: args="15 'ab\0cd' ab"                       # embedded (PR_SET_NAME)
+// CMD: args="15 - -"                               # null_in (PR_SET_NAME)
+// CMD: args="16 - -"                               # null_out (PR_GET_NAME)
+// CMD: args="-1 - -"                               # unknown
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/prctl.h>
-#include <string.h>
 
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_prctl")))
-long __imported_wali_prctl(int option, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5);
-int wali_prctl(int o, unsigned long a, unsigned long b, unsigned long c, unsigned long d) {
-    return (int)__imported_wali_prctl(o, a, b, c, d);
-}
+WALI_IMPORT("SYS_prctl") long control(int, unsigned long, unsigned long, unsigned long, unsigned long);
 #else
-#include <sys/syscall.h>
-int wali_prctl(int o, unsigned long a, unsigned long b, unsigned long c, unsigned long d) {
-    return syscall(SYS_prctl, o, a, b, c, d);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define control(...) syscall(SYS_prctl, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "set_get_name";
-
-    if (!strcmp(mode, "set_get_name")) {
-        // Both PR_SET_NAME and PR_GET_NAME take a 16-byte buffer pointer.
-        char name[16]; strcpy(name, "walitest");
-        if (wali_prctl(PR_SET_NAME, (unsigned long)name, 0, 0, 0) != 0) return -1;
-        char buf[16] = {0};
-        if (wali_prctl(PR_GET_NAME, (unsigned long)buf, 0, 0, 0) != 0) return -1;
-        return (strcmp(buf, "walitest") == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "bad_option")) {
-        long r = wali_prctl(99999, 0, 0, 0, 0);
-        return (r < 0) ? 0 : -1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 4);
+    int option = ARG(1);
+    char *input = optional_arg(argv[2]);
+    const char *expected = optional_arg(argv[3]);
+    if (input) decode_bytes(input);
+    long r = result(control(option, (unsigned long)input, 0, 0, 0));
+    // WALI returns -1 for unsupported options.
+    if (option == -1) return r >= 0;
+    if (!input) return r != -EFAULT;
+    CHECK(r == 0);
+    char buf[17];
+    memset(buf, '!', sizeof(buf));
+    CHECK(control(PR_GET_NAME, (unsigned long)buf, 0, 0, 0) == 0);
+    CHECK(buf[15] == 0 && buf[16] == '!');
+    return strcmp(buf, expected) != 0;
 }

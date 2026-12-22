@@ -1,37 +1,43 @@
-// CMD: args="."
-// CMD: args="/tmp/chroot_nonexistent_dir"
-// CMD: setup="/tmp/chroot_file.txt"  args="/tmp/chroot_file.txt"  cleanup="/tmp/chroot_file.txt"
+// setup="error"  args="path"
+// CMD: setup="0" args="root"         # directory
+// CMD: setup="0" args="link"         # follow
+// CMD: setup="2" args="''"           # empty (ENOENT)
+// CMD: setup="2" args="missing"      # missing (ENOENT)
+// CMD: setup="20" args="file"        # file (ENOTDIR)
+// CMD: setup="20" args="file/child"  # component (ENOTDIR)
+// CMD: setup="2" args="dangling"     # dangling (ENOENT)
+// CMD: setup="40" args="loop"        # loop (ELOOP)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-WALI_IMPORT("SYS_chroot") long wali_syscall_chroot(const char *path);
-#else
-#include <sys/syscall.h>
-long wali_syscall_chroot(const char *path) { return syscall(SYS_chroot, path); }
-#endif
+#define _GNU_SOURCE
+#include "test_args.h"
 
 #ifdef WALI_TEST_WRAPPER
+#include <sys/wait.h>
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
+    CHECK(argc == 1);
+    int error = ARG(0);
+    CHECK(mkdir("root", 0700) == 0 && make_file("file", "", 0600) == 0);
+    CHECK(symlink("root", "link") == 0 && symlink("absent", "dangling") == 0);
+    CHECK(symlink("loop", "loop") == 0);
+    // Probe CAP_SYS_CHROOT in a child so the wrapper can still exec the engine.
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) _exit(chroot("root") ? errno : 0);
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == EPERM);
+    set_numeric_arg(error ? error : WEXITSTATUS(status));
     return 0;
 }
-int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_chroot") long change_root(const char *);
+#else
+#define change_root(path) syscall(SYS_chroot, path)
+#endif
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 3);
+    const char *path = argv[1];
+    return result(change_root(path)) != -numeric_arg(argv[2]);
 }
 #endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *path = (argc > 1) ? argv[1] : ".";
-    long r = wali_syscall_chroot(path);
-    // Outcome depends on capabilities (CAP_SYS_CHROOT) and path validity;
-    // differential check catches WALI/native divergence regardless.
-    return (r == 0) ? 0 : 1;
-}

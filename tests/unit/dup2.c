@@ -1,52 +1,35 @@
-// CMD: args="ok"
-// CMD: args="self"
-// CMD: args="bad_oldfd"
-// CMD: args="negative_newfd"
+// args="src dst error"
+// CMD: args="42 49 0"          # replace (FILE_FD, OTHER_FD)
+// CMD: args="42 43 0"          # same_file (FILE_FD, COPY_FD)
+// CMD: args="42 51 0"          # unused (FILE_FD, EMPTY_FD)
+// CMD: args="-1 49 9"          # bad_source (OTHER_FD, EBADF)
+// CMD: args="42 -1 9"          # bad_target (FILE_FD, EBADF)
+// CMD: args="42 2147483647 9"  # high_target (FILE_FD, EBADF)
+// CMD: args="42 42 0"          # same_fd (FILE_FD)
+// CMD: args="51 51 9"          # closed_self (EMPTY_FD, EBADF)
 
-#include "wali_start.c"
-#include <string.h>
+#include "fd_fixture.h"
 
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-WALI_IMPORT("SYS_dup2") long wali_syscall_dup2(int oldfd, int newfd);
+WALI_IMPORT("SYS_dup2") long do_dup2(int, int);
 #else
-#include <sys/syscall.h>
-long wali_syscall_dup2(int oldfd, int newfd) {
-#ifdef SYS_dup2
-    return syscall(SYS_dup2, oldfd, newfd);
-#else
-    if (oldfd == newfd) {
-        return newfd;  // dup2 with oldfd==newfd is a no-op that returns newfd
-    } else {
-        return syscall(SYS_dup3, oldfd, newfd, 0);
-    }
-#endif
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define do_dup2 dup2
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    int oldfd, newfd;
-    int expect_ok;
-    int expect_returned_fd = -1;
-    if (!strcmp(mode, "ok"))             { oldfd = 0;     newfd = 10; expect_ok = 1; expect_returned_fd = 10; }
-    else if (!strcmp(mode, "self"))      { oldfd = 0;     newfd = 0;  expect_ok = 1; expect_returned_fd = 0; }
-    else if (!strcmp(mode, "bad_oldfd")) { oldfd = 99999; newfd = 10; expect_ok = 0; }
-    else if (!strcmp(mode, "negative_newfd")) { oldfd = 0; newfd = -1; expect_ok = 0; }
-    else return -1;
-
-    long r = wali_syscall_dup2(oldfd, newfd);
-    int success = (r >= 0);
-    if (success != expect_ok) return -1;
-    if (success) {
-        if (r != expect_returned_fd) return -1;
-        if ((int)r != oldfd) wali_syscall_close((int)r);
+    CHECK(test_init_args() == 0 && argc == 4);
+    int src = ARG(1);
+    int dst = ARG(2);
+    int error = ARG(3);
+    CHECK(result(do_dup2(src, dst)) ==
+          (error ? -error : dst));
+    if (error) {
+        if (dst == OTHER_FD) CHECK(wali_syscall_lseek(OTHER_FD, 0, SEEK_CUR) == 0);
+        return 0;
     }
+    CHECK(wali_syscall_lseek(dst, 1, SEEK_CUR) == 3);
+    CHECK(wali_syscall_lseek(FILE_FD, 0, SEEK_CUR) == 3);
     return 0;
 }
+#endif

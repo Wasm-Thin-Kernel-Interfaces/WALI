@@ -1,73 +1,54 @@
-// CMD: setup="/tmp/pwrite_a"  args="middle       /tmp/pwrite_a"  cleanup="/tmp/pwrite_a"
-// CMD: setup="/tmp/pwrite_b"  args="start        /tmp/pwrite_b"  cleanup="/tmp/pwrite_b"
-// CMD: setup="/tmp/pwrite_c"  args="past_eof     /tmp/pwrite_c"  cleanup="/tmp/pwrite_c"
-// CMD: setup="/tmp/pwrite_d"  args="negative_off /tmp/pwrite_d"  cleanup="/tmp/pwrite_d"
-// CMD:                         args="bad_fd       /tmp/none"      cleanup=""
+// setup="kind"  args="fd offset count expected"  cleanup="offset contents size"
+// CMD: setup="write_only" args="42 0 2 2" cleanup="0 XY23456789 10"         # start
+// CMD: setup="file_rw" args="42 2 2 2" cleanup="2 01XY456789 10"            # middle
+// CMD: setup="file_rw" args="42 9 2 2" cleanup="9 012345678XY 11"           # extend
+// CMD: setup="file_rw" args="42 12 2 2" cleanup="12 '0123456789\0\0XY' 14"  # hole
+// CMD: setup="append" args="42 1 2 2" cleanup="1 0123456789XY 12"           # append
+// CMD: setup="file_rw" args="42 50 0 0" cleanup="50 0123456789 10"          # zero_past
+// CMD: setup="file_rw" args="42 -1 2 -22" cleanup="-1 0123456789 10"        # negative (-EINVAL)
+// CMD: setup="read_only" args="42 0 1 -9" cleanup="0 0123456789 10"         # read_only (-EBADF)
+// CMD: setup="pipe_writer" args="42 0 1 -29" cleanup="0 - 0"                # pipe (-ESPIPE)
+// CMD: setup="bad_fd" args="-1 0 1 -9" cleanup="0 - 0"                      # invalid_fd (-EBADF)
+// CMD: setup="file_rw" args="42 4294967298 2 2" cleanup="4294967298 XY 2"   # high_bits (LARGE_OFFSET)
 
-#define _GNU_SOURCE
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_pwrite64")))
-long long __imported_wali_pwrite64(int fd, const void *buf, size_t count, long long offset);
-long wali_pwrite(int fd, const void *buf, size_t count, long offset) {
-    return (long)__imported_wali_pwrite64(fd, buf, count, (long long)offset);
-}
-#else
-#include <sys/syscall.h>
-long wali_pwrite(int fd, const void *buf, size_t count, long offset) {
-    return syscall(SYS_pwrite64, fd, buf, count, offset);
-}
-#endif
+#include "io_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -1;
-    write(fd, "0123456789", 10);
-    close(fd);
-    return 0;
+    CHECK(argc == 1);
+    enum fixture kind = io_kind(argv[0]);
+    return setup_io(kind, 6);
 }
+
 int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
+    CHECK(argc == 3);
+    long long offset = ARG(0);
+    char *contents = optional_arg(argv[1]);
+    size_t size = ARG(2);
+    if (offset == LARGE_OFFSET) {
+        char buf[3];
+        int fd = open("data", O_RDONLY);
+        CHECK(fd >= 0 && lseek(fd, 0, SEEK_END) == LARGE_OFFSET + 2);
+        CHECK(pread(fd, buf, 3, LARGE_OFFSET - 1) == 3 && !memcmp(buf, "\0XY", 3));
+        return close(fd);
+    }
+    if (!contents) return 0;
+    CHECK(decode_bytes(contents) == size);
+    return check_file("data", contents, size);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_pwrite64") long do_pwrite(int, const void *, size_t, long long);
+#else
+#define do_pwrite(...) syscall(SYS_pwrite64, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    if (!strcmp(mode, "bad_fd")) {
-        long r = wali_pwrite(99999, "X", 1, 0);
-        return (r < 0) ? 0 : -1;
-    }
-
-    int fd = wali_syscall_open(path, O_WRONLY, 0);
-    if (fd < 0) return -1;
-
-    long r;
-    int ret = -1;
-    if (!strcmp(mode, "middle")) {
-        r = wali_pwrite(fd, "XY", 2, 2);
-        ret = (r == 2) ? 0 : -1;
-    } else if (!strcmp(mode, "start")) {
-        r = wali_pwrite(fd, "abc", 3, 0);
-        ret = (r == 3) ? 0 : -1;
-    } else if (!strcmp(mode, "past_eof")) {
-        // pwrite past EOF extends the file with a hole.
-        r = wali_pwrite(fd, "Z", 1, 100);
-        ret = (r == 1) ? 0 : -1;
-    } else if (!strcmp(mode, "negative_off")) {
-        r = wali_pwrite(fd, "X", 1, -1);
-        ret = (r < 0) ? 0 : -1;
-    }
-    wali_syscall_close(fd);
-    return ret;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int fd = ARG(1);
+    long long offset = ARG(2);
+    int count = ARG(3);
+    int expected = ARG(4);
+    return result(do_pwrite(fd, "XY", count, offset)) != expected;
 }
+#endif

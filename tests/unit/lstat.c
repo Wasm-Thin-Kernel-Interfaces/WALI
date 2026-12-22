@@ -1,64 +1,38 @@
-// CMD: setup="file:/tmp/lstat_a"        args="reg /tmp/lstat_a"      cleanup="/tmp/lstat_a"
-// CMD: setup="symlink:/tmp/lstat_b /tmp/lstat_b_target" args="symlink /tmp/lstat_b" cleanup="/tmp/lstat_b /tmp/lstat_b_target"
-// CMD:                                    args="missing /tmp/lstat_no" cleanup=""
+// args="path error mode size links"
+// CMD: args="dir/file 0 33184 4 2"      # file (S_IFREG|0640)
+// CMD: args="dir/empty 0 16872 -1 0"    # directory (S_IFDIR|0750)
+// CMD: args="dir/fifo 0 4480 0 1"       # fifo (S_IFIFO|0600)
+// CMD: args="dir/absent 2 0 0 0"        # missing (ENOENT)
+// CMD: args="dir/file/child 20 0 0 0"   # bad_component (ENOTDIR)
+// CMD: args="dir/subdir/ 0 16872 -1 0"  # trailing_slash (S_IFDIR|0750)
+// CMD: args="dir/loop/child 40 0 0 0"   # intermediate (ELOOP)
+// CMD: args="dir/link 0 40960 4 1"      # link (S_IFLNK)
+// CMD: args="dir/dangling 0 40960 6 1"  # dangling (S_IFLNK)
+// CMD: args="'' 2 0 0 0"                # empty (ENOENT)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <string.h>
+#include "path_fixture.h"
 
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_lstat")))
-long __imported_wali_lstat(const char *pathname, struct stat *statbuf);
-int wali_lstat(const char *pathname, struct stat *statbuf) { return (int)__imported_wali_lstat(pathname, statbuf); }
+WALI_IMPORT("SYS_lstat") long do_lstat(const char *, struct stat *);
 #else
-#include <sys/syscall.h>
-int wali_lstat(const char *pathname, struct stat *statbuf) {
-#ifdef SYS_lstat
-    return syscall(SYS_lstat, pathname, statbuf);
-#else
-    return syscall(SYS_newfstatat, AT_FDCWD, pathname, statbuf, AT_SYMLINK_NOFOLLOW);
-#endif
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "file:", 5)) {
-        int fd = open(argv[0] + 5, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-    } else if (!strncmp(argv[0], "symlink:", 8)) {
-        if (argc < 2) return -1;
-        // symlink:<linkpath> <targetpath>
-        const char *linkpath = argv[0] + 8;
-        const char *target = argv[1];
-        // Create the target file too so the symlink isn't dangling.
-        int fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-        unlink(linkpath);
-        if (symlink(target, linkpath) != 0) return -1;
-    }
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) unlink(argv[i]);
-    return 0;
-}
+#define do_lstat(...) syscall(SYS_newfstatat, AT_FDCWD, __VA_ARGS__, AT_SYMLINK_NOFOLLOW)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    struct stat st;
-    long r = wali_lstat(path, &st);
-
-    if (!strcmp(mode, "missing")) return (r < 0) ? 0 : -1;
-    if (r != 0) return -1;
-    if (!strcmp(mode, "reg"))     return S_ISREG(st.st_mode) ? 0 : -1;
-    if (!strcmp(mode, "symlink")) return S_ISLNK(st.st_mode) ? 0 : -1;
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 6);
+    const char *path = argv[1];
+    int error = ARG(2);
+    int mode = ARG(3);
+    int size = ARG(4);
+    int links = ARG(5);
+    struct stat st = {0};
+    CHECK(result(do_lstat(path, &st)) == -error);
+    if (error) return 0;
+    CHECK((st.st_mode & S_IFMT) == (mode & S_IFMT));
+    if (!S_ISLNK(st.st_mode)) CHECK((st.st_mode & 0777) == (mode & 0777));
+    if (size >= 0) CHECK(st.st_size == size);
+    if (links) CHECK(st.st_nlink == links);
+    return 0;
 }
+#endif

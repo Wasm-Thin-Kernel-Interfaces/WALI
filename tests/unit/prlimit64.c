@@ -1,65 +1,45 @@
-// CMD: args="get_nofile"
-// CMD: args="set_then_get"
-// CMD: args="bad_resource"
-// CMD: args="self_explicit_pid"
+// args="pid resource set get soft hard error"
+// CMD: args="0 7 0 1 0 0 0"     # query (SELF, RLIMIT_NOFILE)
+// CMD: args="1 7 0 1 0 0 0"     # explicit (EXPLICIT, RLIMIT_NOFILE)
+// CMD: args="0 7 0 0 0 0 0"     # check_only (SELF, RLIMIT_NOFILE)
+// CMD: args="0 7 1 1 48 56 0"   # exchange (SELF, RLIMIT_NOFILE)
+// CMD: args="0 7 1 0 64 64 0"   # raise_soft (SELF, RLIMIT_NOFILE)
+// CMD: args="0 7 1 1 65 64 22"  # above_hard (SELF, RLIMIT_NOFILE, EINVAL)
+// CMD: args="-1 7 0 1 0 0 3"    # missing_pid (MISSING, RLIMIT_NOFILE, ESRCH)
+// CMD: args="0 -1 0 1 0 0 22"   # invalid (SELF, EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/resource.h>
-#include <string.h>
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_prlimit64")))
-long __imported_wali_prlimit64(int pid, int resource, const struct rlimit *new_limit, struct rlimit *old_limit);
-__attribute__((__import_module__("wali"), __import_name__("SYS_getpid")))
-long __imported_wali_getpid(void);
-int wali_prlimit64(int pid, int resource, const struct rlimit *nl, struct rlimit *ol) {
-    return (int)__imported_wali_prlimit64(pid, resource, nl, ol);
-}
-int wali_getpid(void) { return (int)__imported_wali_getpid(); }
-#else
-#include <sys/syscall.h>
-int wali_prlimit64(int pid, int resource, const struct rlimit *nl, struct rlimit *ol) {
-    return syscall(SYS_prlimit64, pid, resource, nl, ol);
-}
-int wali_getpid(void) { return syscall(SYS_getpid); }
-#endif
-
+enum { SELF = 0, EXPLICIT = 1, MISSING = -1 };
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    set_numeric_arg(getpid());
+    return setrlimit(RLIMIT_NOFILE, &(struct rlimit){52, 64});
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_prlimit64") long limits(int, int, const struct rlimit *, struct rlimit *);
+#else
+#define limits(...) syscall(SYS_prlimit64, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "get_nofile";
-
-    if (!strcmp(mode, "get_nofile")) {
-        struct rlimit old;
-        if (wali_prlimit64(0, RLIMIT_NOFILE, NULL, &old) != 0) return -1;
-        return (old.rlim_cur > 0 && old.rlim_cur <= old.rlim_max) ? 0 : -1;
-    }
-    if (!strcmp(mode, "self_explicit_pid")) {
-        // pid=0 vs pid=getpid() must yield identical limits.
-        struct rlimit a, b;
-        if (wali_prlimit64(0, RLIMIT_STACK, NULL, &a) != 0) return -1;
-        if (wali_prlimit64(wali_getpid(), RLIMIT_STACK, NULL, &b) != 0) return -1;
-        return (a.rlim_cur == b.rlim_cur && a.rlim_max == b.rlim_max) ? 0 : -1;
-    }
-    if (!strcmp(mode, "set_then_get")) {
-        // Read current, set soft to current (no-op change), read back.
-        struct rlimit current;
-        if (wali_prlimit64(0, RLIMIT_NOFILE, NULL, &current) != 0) return -1;
-        struct rlimit new_lim = current;
-        if (new_lim.rlim_cur > new_lim.rlim_max) new_lim.rlim_cur = new_lim.rlim_max;
-        if (wali_prlimit64(0, RLIMIT_NOFILE, &new_lim, NULL) != 0) return -1;
-        struct rlimit after;
-        if (wali_prlimit64(0, RLIMIT_NOFILE, NULL, &after) != 0) return -1;
-        return (after.rlim_cur == new_lim.rlim_cur) ? 0 : -1;
-    }
-    if (!strcmp(mode, "bad_resource")) {
-        struct rlimit old;
-        long r = wali_prlimit64(0, 9999, NULL, &old);
-        return (r < 0) ? 0 : -1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 9);
+    int target_pid = ARG(1);
+    int resource = ARG(2);
+    int set = ARG(3);
+    int get = ARG(4);
+    struct rlimit new_limits = {ARG(5), ARG(6)};
+    int error = ARG(7);
+    int pid = target_pid == EXPLICIT ? numeric_arg(argv[8]) : target_pid;
+    struct rlimit old = {1, 2};
+    CHECK(result(limits(pid, resource, set ? &new_limits : NULL, get ? &old : NULL)) == -error);
+    if (get && !error) CHECK(old.rlim_cur == 52 && old.rlim_max == 64);
+    else CHECK(old.rlim_cur == 1 && old.rlim_max == 2);
+    if (!set) return 0;
+    CHECK(limits(0, RLIMIT_NOFILE, NULL, &old) == 0);
+    return old.rlim_cur != (error ? 52 : new_limits.rlim_cur) ||
+           old.rlim_max != (error ? 64 : new_limits.rlim_max);
 }
+#endif

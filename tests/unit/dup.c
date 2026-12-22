@@ -1,32 +1,29 @@
-// CMD: args="ok"
-// CMD: args="bad_fd"
-// CMD: args="negative"
+// args="fd expected"
+// CMD: args="42 1026"     # append (FILE_FD, O_RDWR|O_APPEND)
+// CMD: args="49 0"        # readonly (OTHER_FD, O_RDONLY)
+// CMD: args="44 65536"    # directory (DIR_FD, O_DIRECTORY)
+// CMD: args="45 2097152"  # path_only (PATH_FD, O_PATH)
+// CMD: args="48 2"        # unlinked (REMOVED_FD, O_RDWR)
+// CMD: args="47 2"        # socket (SOCKET_FD, O_RDWR)
+// CMD: args="46 0"        # pipe (PIPE_FD, O_RDONLY)
+// CMD: args="-1 -9"       # invalid_fd (-EBADF)
 
-#include "wali_start.c"
-#include <string.h>
+#include "fd_fixture.h"
 
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
+#ifndef WALI_TEST_WRAPPER
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    int target_fd;
-    int expect_ok;
-    if (!strcmp(mode, "ok"))            { target_fd = 0;     expect_ok = 1; }
-    else if (!strcmp(mode, "bad_fd"))   { target_fd = 99999; expect_ok = 0; }
-    else if (!strcmp(mode, "negative")) { target_fd = -1;    expect_ok = 0; }
-    else return -1;
-
-    long r = wali_syscall_dup(target_fd);
-    int success = (r >= 0);
-    if (success != expect_ok) return -1;
-    if (success) {
-        if (r == target_fd) return -1;  // dup must return a distinct fd
-        wali_syscall_close((int)r);
+    CHECK(test_init_args() == 0 && argc == 3);
+    int source_fd = ARG(1);
+    int expected = ARG(2);
+    long fd = result(wali_syscall_dup(source_fd));
+    if (expected < 0) return fd != expected;
+    CHECK(fd >= 0 && fd != source_fd);
+    long flags = wali_syscall_fcntl(fd, F_GETFL, 0);
+    CHECK(flags >= 0 && (flags & (O_ACCMODE | O_APPEND | O_DIRECTORY | O_PATH)) == open_flags(expected));
+    if (source_fd == FILE_FD) {
+        CHECK(wali_syscall_fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
+        CHECK((wali_syscall_fcntl(FILE_FD, F_GETFL, 0) & (O_NONBLOCK | O_APPEND)) == O_NONBLOCK);
     }
     return 0;
 }
+#endif

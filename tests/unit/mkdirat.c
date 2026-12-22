@@ -1,61 +1,49 @@
-// CMD: setup="parent:/tmp/mkdirat_p" args="ok       /tmp/mkdirat_p subdir" cleanup="/tmp/mkdirat_p/subdir /tmp/mkdirat_p"
-// CMD: setup="parent_with_sub:/tmp/mkdirat_q subdir" args="exists /tmp/mkdirat_q subdir" cleanup="/tmp/mkdirat_q/subdir /tmp/mkdirat_q"
-// CMD: setup="parent:/tmp/mkdirat_r" args="bad_dirfd /tmp/mkdirat_r foo" cleanup="/tmp/mkdirat_r"
+// args="fd path mode error"  cleanup="mode created"
+// CMD: args="42 new 511 0" cleanup="511 dir/new"                     # masked (DIR_FD, 0777)
+// CMD: args="42 new 0 0" cleanup="0 dir/new"                         # no_mode (DIR_FD)
+// CMD: args="42 new 1023 0" cleanup="1023 dir/new"                   # sticky (DIR_FD, 01777)
+// CMD: args="42 new/ 448 0" cleanup="448 dir/new"                    # slash (DIR_FD, 0700)
+// CMD: args="42 subdir/nested 457 0" cleanup="457 dir/empty/nested"  # via_link (DIR_FD, 0711)
+// CMD: args="42 file 448 17" cleanup="448 -"                         # regular (DIR_FD, 0700, EEXIST)
+// CMD: args="42 empty 448 17" cleanup="448 -"                        # existing (DIR_FD, 0700, EEXIST)
+// CMD: args="42 dangling 448 17" cleanup="448 -"                     # dangling (DIR_FD, 0700, EEXIST)
+// CMD: args="42 absent/child 448 2" cleanup="448 -"                  # missing (DIR_FD, 0700, ENOENT)
+// CMD: args="42 file/child 448 20" cleanup="448 -"                   # not_dir (DIR_FD, 0700, ENOTDIR)
+// CMD: args="42 loop/child 448 40" cleanup="448 -"                   # loop (DIR_FD, 0700, ELOOP)
+// CMD: args="-1 new 448 9" cleanup="448 -"                           # invalid_fd (0700, EBADF)
+// CMD: args="43 new 448 20" cleanup="448 -"                          # file_fd (FILE_FD, 0700, ENOTDIR)
+// CMD: args="-100 new 448 0" cleanup="448 new"                       # cwd (AT_FDCWD, 0700)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <sys/stat.h>
-#include <stdio.h>
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "parent:", 7)) {
-        rmdir(argv[0] + 7);
-        return mkdir(argv[0] + 7, 0755);
-    }
-    if (!strncmp(argv[0], "parent_with_sub:", 16)) {
-        if (argc < 2) return -1;
-        const char *parent = argv[0] + 16;
-        const char *sub = argv[1];
-        char buf[256];
-        snprintf(buf, sizeof(buf), "%s/%s", parent, sub);
-        rmdir(buf);
-        rmdir(parent);
-        if (mkdir(parent, 0755) != 0) return -1;
-        return mkdir(buf, 0755);
-    }
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    // Cleanup args list paths in deepest-first order so rmdir works.
-    for (int i = 0; i < argc; i++) rmdir(argv[i]);
-    return 0;
+    CHECK(argc == 2);
+    int mode = ARG(0);
+    const char *created = optional_arg(argv[1]);
+    struct stat st;
+    if (!created) {
+        CHECK(missing("dir/new") && missing("new"));
+        CHECK(has_target("dir/dangling", "absent"));
+        return check_file("dir/file", DATA, 4);
+    }
+    CHECK(lstat(created, &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK((st.st_mode & 01777) == (mode & ~0027));
+    return chmod(created, 0700);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_mkdirat") long do_mkdirat(int, const char *, int);
+#else
+#define do_mkdirat(...) syscall(SYS_mkdirat, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 4) return -1;
-    const char *mode = argv[1];
-    const char *parent = argv[2];
-    const char *sub = argv[3];
-
-    int dirfd;
-    int expect_ok = 1;
-    if (!strcmp(mode, "bad_dirfd")) {
-        dirfd = -1;
-        expect_ok = 0;
-    } else {
-        dirfd = wali_syscall_open(parent, O_RDONLY | O_DIRECTORY, 0);
-        if (dirfd < 0) return -1;
-    }
-
-    if (!strcmp(mode, "exists")) expect_ok = 0;
-
-    long r = wali_syscall_mkdirat(dirfd, sub, 0755);
-    if (strcmp(mode, "bad_dirfd") != 0) wali_syscall_close(dirfd);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int fd = ARG(1);
+    const char *path = argv[2];
+    int mode = ARG(3);
+    int error = ARG(4);
+    return result(do_mkdirat(fd, path, mode)) != -error;
 }
+#endif

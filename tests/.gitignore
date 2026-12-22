@@ -5,3 +5,4 @@ bin/unit/*
 bin/unit/wasm/*
 !bin/unit/wasm/*.wasm
 *.so
+__pycache__/

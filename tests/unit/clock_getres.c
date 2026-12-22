@@ -1,39 +1,27 @@
-// CMD: args="realtime"
-// CMD: args="monotonic"
-// CMD: args="boottime"
-// CMD: args="process_cputime"
-// CMD: args="thread_cputime"
-// CMD: args="invalid"
+// args="clock error no_buffer"
+// CMD: args="0 0 0"      # realtime (CLOCK_REALTIME)
+// CMD: args="1 0 0"      # monotonic (CLOCK_MONOTONIC)
+// CMD: args="4 0 0"      # raw (CLOCK_MONOTONIC_RAW)
+// CMD: args="7 0 0"      # boottime (CLOCK_BOOTTIME)
+// CMD: args="2 0 0"      # process (CLOCK_PROCESS_CPUTIME_ID)
+// CMD: args="3 0 0"      # thread (CLOCK_THREAD_CPUTIME_ID)
+// CMD: args="5 0 0"      # coarse_real (CLOCK_REALTIME_COARSE)
+// CMD: args="6 0 0"      # coarse_mono (CLOCK_MONOTONIC_COARSE)
+// CMD: args="9999 22 0"  # invalid (EINVAL)
+// CMD: args="1 0 1"      # no_buffer (CLOCK_MONOTONIC)
 
-#include "wali_start.c"
-#include <string.h>
+#include "test_args.h"
 
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
+#ifndef WALI_TEST_WRAPPER
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "realtime";
-
-    clockid_t clk;
-    int expect_ok = 1;
-    if (!strcmp(mode, "realtime"))         clk = CLOCK_REALTIME;
-    else if (!strcmp(mode, "monotonic"))   clk = CLOCK_MONOTONIC;
-    else if (!strcmp(mode, "boottime"))    clk = CLOCK_BOOTTIME;
-    else if (!strcmp(mode, "process_cputime")) clk = CLOCK_PROCESS_CPUTIME_ID;
-    else if (!strcmp(mode, "thread_cputime"))  clk = CLOCK_THREAD_CPUTIME_ID;
-    else if (!strcmp(mode, "invalid"))     { clk = (clockid_t)9999; expect_ok = 0; }
-    else return -1;
-
-    struct timespec res;
-    long r = wali_syscall_clock_getres(clk, &res);
-    int success = (r == 0);
-    if (success != expect_ok) return -1;
-    if (expect_ok) {
-        // Resolution must be strictly positive.
-        if (res.tv_sec < 0 || (res.tv_sec == 0 && res.tv_nsec <= 0)) return -1;
-    }
-    return 0;
+    CHECK(test_init_args() == 0 && argc == 4);
+    clockid_t clock = ARG(1);
+    int error = ARG(2);
+    int no_buffer = ARG(3);
+    struct timespec ts = {-1, -1};
+    CHECK(result(wali_syscall_clock_getres(clock, no_buffer ? NULL : &ts)) == -error);
+    if (error || no_buffer) return 0;
+    CHECK(ts.tv_sec >= 0 && ts.tv_nsec >= 0 && ts.tv_nsec < 1000000000);
+    return ts.tv_sec == 0 && ts.tv_nsec == 0;
 }
+#endif

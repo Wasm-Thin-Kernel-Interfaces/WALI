@@ -1,46 +1,52 @@
-// CMD: args="nofile"
-// CMD: args="stack"
-// CMD: args="cpu"
-// CMD: args="nproc"
-// CMD: args="bad_resource"
+// setup="resource error"  args="resource error"
+// CMD: setup="7 0" args="7 0"      # descriptors (RLIMIT_NOFILE)
+// CMD: setup="3 0" args="3 0"      # stack (RLIMIT_STACK)
+// CMD: setup="0 0" args="0 0"      # cpu (RLIMIT_CPU)
+// CMD: setup="6 0" args="6 0"      # processes (RLIMIT_NPROC)
+// CMD: setup="4 0" args="4 0"      # core (RLIMIT_CORE)
+// CMD: setup="8 0" args="8 0"      # locked (RLIMIT_MEMLOCK)
+// CMD: setup="7 14" args="7 14"    # null_output (RLIMIT_NOFILE, EFAULT)
+// CMD: setup="16 22" args="16 22"  # past_end (RLIM_NLIMITS, EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
 #include <sys/resource.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_getrlimit")))
-long __imported_wali_getrlimit(int resource, struct rlimit *rlim);
-int wali_getrlimit(int resource, struct rlimit *rlim) { return (int)__imported_wali_getrlimit(resource, rlim); }
-#else
-#include <sys/syscall.h>
-int wali_getrlimit(int resource, struct rlimit *rlim) { return syscall(SYS_getrlimit, resource, rlim); }
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "nofile";
-
-    int res;
-    int expect_ok = 1;
-    if (!strcmp(mode, "nofile"))             res = RLIMIT_NOFILE;
-    else if (!strcmp(mode, "stack"))         res = RLIMIT_STACK;
-    else if (!strcmp(mode, "cpu"))           res = RLIMIT_CPU;
-    else if (!strcmp(mode, "nproc"))         res = RLIMIT_NPROC;
-    else if (!strcmp(mode, "bad_resource")) { res = 9999; expect_ok = 0; }
-    else return -1;
-
-    struct rlimit rlim;
-    long r = wali_getrlimit(res, &rlim);
-    int success = (r == 0);
-    if (success != expect_ok) return -1;
-    if (success) {
-        if (rlim.rlim_cur > rlim.rlim_max) return -1;
-    }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 2);
+    int resource = ARG(0);
+    int error = ARG(1);
+    if (error) return 0;
+    struct rlimit ref;
+    CHECK(getrlimit(resource, &ref) == 0);
+    // Keep all 64 bits of each limit, including RLIM_INFINITY.
+    static char hex[33];
+    snprintf(hex, sizeof(hex), "%016lx%016lx", ref.rlim_cur, ref.rlim_max);
+    test_arg = hex;
     return 0;
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_getrlimit") long get_limit(int, struct rlimit *);
+#else
+#define get_limit(...) syscall(SYS_getrlimit, __VA_ARGS__)
+#endif
+
+static uint64_t decode(const char *hex) {
+    uint64_t n = 0;
+    for (int i = 0; i < 16; i++)
+        n = n * 16 + (hex[i] <= '9' ? hex[i] - '0' : hex[i] - 'a' + 10);
+    return n;
+}
+
+int test(void) {
+    CHECK(test_init_args() == 0 && argc >= 3);
+    int resource = ARG(1);
+    int error = ARG(2);
+    struct rlimit out = {1, 2};
+    CHECK(result(get_limit(resource, error == EFAULT ? NULL : &out)) == -error);
+    if (error) return out.rlim_cur != 1 || out.rlim_max != 2;
+    CHECK(argc == 4 && strlen(argv[3]) == 32);
+    return out.rlim_cur != decode(argv[3]) || out.rlim_max != decode(argv[3] + 16);
+}
+#endif

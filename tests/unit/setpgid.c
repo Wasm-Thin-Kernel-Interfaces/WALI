@@ -1,47 +1,43 @@
-// CMD: args="self_same"
-// CMD: args="bad_pid"
-// CMD: args="negative_pgid"
+// setup="session"  args="target group error"
+// CMD: setup="0" args="0 0 0"   # leader (ZERO)
+// CMD: setup="0" args="1 1 0"   # explicit (SELF)
+// CMD: setup="0" args="0 2 0"   # same (ZERO, CURRENT)
+// CMD: setup="0" args="3 0 3"   # parent (PARENT, ZERO, ESRCH)
+// CMD: setup="0" args="4 0 3"   # missing (MISSING, ZERO, ESRCH)
+// CMD: setup="0" args="0 4 1"   # no_group (ZERO, MISSING, EPERM)
+// CMD: setup="0" args="0 5 22"  # bad_group (ZERO, NEGATIVE, EINVAL)
+// CMD: setup="1" args="0 0 1"   # new_session (ZERO, EPERM)
 
-#include "wali_start.c"
-#include <sys/types.h>
-#include <string.h>
+#include "test_args.h"
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_setpgid")))
-long __imported_wali_setpgid(pid_t pid, pid_t pgid);
-__attribute__((__import_module__("wali"), __import_name__("SYS_getpgid")))
-long __imported_wali_getpgid(pid_t pid);
-int wali_setpgid(pid_t p, pid_t g) { return (int)__imported_wali_setpgid(p, g); }
-int wali_getpgid(pid_t p) { return (int)__imported_wali_getpgid(p); }
-#else
-#include <sys/syscall.h>
-int wali_setpgid(pid_t p, pid_t g) { return syscall(SYS_setpgid, p, g); }
-int wali_getpgid(pid_t p) { return syscall(SYS_getpgid, p); }
-#endif
-
+enum { ZERO, SELF, CURRENT, PARENT, MISSING, NEGATIVE };
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int session = ARG(0);
+    if (session) CHECK(setsid() == getpid());
+    set_numeric_arg(((long)getpid() << 32) | getppid());
+    return 0;
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_setpgid") long change(int, int);
+WALI_IMPORT("SYS_getpgid") long group_id(int);
+#else
+#define change(...) syscall(SYS_setpgid, __VA_ARGS__)
+#define group_id(pid) syscall(SYS_getpgid, pid)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "self_same";
-
-    if (!strcmp(mode, "self_same")) {
-        // Setting to current pgid is a no-op success.
-        int p = wali_getpgid(0);
-        if (p < 0) return -1;
-        return (wali_setpgid(0, p) == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "bad_pid")) {
-        // Nonexistent pid → ESRCH.
-        long r = wali_setpgid(2147483640, 2147483640);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "negative_pgid")) {
-        long r = wali_setpgid(0, -1);
-        return (r < 0) ? 0 : -1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int target = ARG(1);
+    int group = ARG(2);
+    int error = ARG(3);
+    long info = numeric_arg(argv[4]);
+    int self = info >> 32, parent = (int)info, before = group_id(0);
+    CHECK(before > 0 && self > 0 && parent > 0);
+    int ids[] = {0, self, before, parent, INT_MAX, -1};
+    CHECK(result(change(ids[target], ids[group])) == -error);
+    return group_id(0) != (error || group == CURRENT ? before : self);
 }
+#endif

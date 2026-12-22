@@ -1,72 +1,61 @@
-// CMD: setup="src:/tmp/r2_a"   args="noflags  /tmp/r2_a /tmp/r2_a_dst" cleanup="/tmp/r2_a /tmp/r2_a_dst"
-// CMD: setup="both:/tmp/r2_b /tmp/r2_b_dst" args="exchange /tmp/r2_b /tmp/r2_b_dst" cleanup="/tmp/r2_b /tmp/r2_b_dst"
-// CMD: setup="both:/tmp/r2_c /tmp/r2_c_dst" args="noreplace /tmp/r2_c /tmp/r2_c_dst" cleanup="/tmp/r2_c /tmp/r2_c_dst"
-// CMD:                          args="src_missing /tmp/r2_no /tmp/r2_dst" cleanup=""
+// args="from src to dst flags error"  cleanup="effect"
+// CMD: args="42 file 42 new 0 0" cleanup="1"             # move (DIR_FD, MOVED)
+// CMD: args="42 file 42 exec 0 0" cleanup="2"            # replace (DIR_FD, REPLACED)
+// CMD: args="42 file 42 hard 0 0" cleanup="0"            # same_inode (DIR_FD, UNCHANGED)
+// CMD: args="42 link 42 new 0 0" cleanup="3"             # symlink (DIR_FD, MOVED_LINK)
+// CMD: args="42 empty 42 new 0 0" cleanup="4"            # directory (DIR_FD, MOVED_DIR)
+// CMD: args="42 absent 42 new 0 2" cleanup="0"           # missing (DIR_FD, ENOENT, UNCHANGED)
+// CMD: args="42 file 42 empty 0 21" cleanup="0"          # file_to_dir (DIR_FD, EISDIR, UNCHANGED)
+// CMD: args="42 empty 42 file 0 20" cleanup="0"          # dir_to_file (DIR_FD, ENOTDIR, UNCHANGED)
+// CMD: args="42 empty 42 empty/nested 0 22" cleanup="0"  # into_self (DIR_FD, EINVAL, UNCHANGED)
+// CMD: args="42 file 42 file/new 0 20" cleanup="0"       # not_dir (DIR_FD, ENOTDIR, UNCHANGED)
+// CMD: args="42 file 42 exec 1 17" cleanup="0"           # no_replace (DIR_FD, RENAME_NOREPLACE, EEXIST, UNCHANGED)
+// CMD: args="42 file 42 new 1 0" cleanup="1"             # exclusive (DIR_FD, RENAME_NOREPLACE, MOVED)
+// CMD: args="42 file 42 exec 2 0" cleanup="5"            # exchange (DIR_FD, RENAME_EXCHANGE, SWAPPED)
+// CMD: args="42 file 42 new 2 2" cleanup="0"             # no_partner (DIR_FD, RENAME_EXCHANGE, ENOENT, UNCHANGED)
+// CMD: args="42 file 42 exec 3 22" cleanup="0"           # conflict (DIR_FD, RENAME_EXCHANGE|RENAME_NOREPLACE, EINVAL, UNCHANGED)
+// CMD: args="-1 file 42 new 0 9" cleanup="0"             # bad_source (DIR_FD, EBADF, UNCHANGED)
+// CMD: args="42 file -1 new 0 9" cleanup="0"             # bad_dest (DIR_FD, EBADF, UNCHANGED)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-#ifndef RENAME_NOREPLACE
-#define RENAME_NOREPLACE (1 << 0)
-#endif
-#ifndef RENAME_EXCHANGE
-#define RENAME_EXCHANGE  (1 << 1)
-#endif
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_renameat2")))
-long __imported_wali_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags);
-int wali_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
-    return (int)__imported_wali_renameat2(olddirfd, oldpath, newdirfd, newpath, flags);
-}
-#else
-#include <sys/syscall.h>
-int wali_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
-    return syscall(SYS_renameat2, olddirfd, oldpath, newdirfd, newpath, flags);
-}
-#endif
+enum effect { UNCHANGED, MOVED, REPLACED, MOVED_LINK, MOVED_DIR, SWAPPED };
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "src:", 4)) {
-        int fd = open(argv[0] + 4, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-    } else if (!strncmp(argv[0], "both:", 5)) {
-        if (argc < 2) return -1;
-        int fd = open(argv[0] + 5, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-        fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-    }
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) unlink(argv[i]);
-    return 0;
+    CHECK(argc == 1);
+    enum effect effect = ARG(0);
+    struct stat st;
+    switch (effect) {
+    case MOVED: return !(missing("dir/file") && same_node("dir/new", "dir/hard"));
+    case REPLACED: return !(missing("dir/file") && same_node("dir/exec", "dir/hard"));
+    case MOVED_LINK: return !(missing("dir/link") && has_target("dir/new", TARGET));
+    case MOVED_DIR: return !(missing("dir/empty") && !stat("dir/new", &st) && S_ISDIR(st.st_mode));
+    case SWAPPED:
+        CHECK(same_node("dir/exec", "dir/hard"));
+        return check_file("dir/file", "script", 6);
+    case UNCHANGED:
+        CHECK(missing("dir/new") && same_node("dir/file", "dir/hard"));
+        CHECK(!stat("dir/empty", &st) && S_ISDIR(st.st_mode));
+        return check_file("dir/exec", "script", 6);
+    }
+    return -1;
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_renameat2") long do_renameat2(int, const char *, int, const char *, unsigned);
+#else
+#define do_renameat2(...) syscall(SYS_renameat2, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 4) return -1;
-    const char *mode = argv[1];
+    CHECK(test_init_args() == 0 && argc == 7);
+    int from = ARG(1);
     const char *src = argv[2];
-    const char *dst = argv[3];
-
-    unsigned int flags = 0;
-    int expect_ok = 1;
-    if (!strcmp(mode, "noflags"))         flags = 0;
-    else if (!strcmp(mode, "exchange"))   flags = RENAME_EXCHANGE;
-    else if (!strcmp(mode, "noreplace"))  { flags = RENAME_NOREPLACE; expect_ok = 0; }  // dst exists → EEXIST
-    else if (!strcmp(mode, "src_missing")) { flags = 0; expect_ok = 0; }
-    else return -1;
-
-    long r = wali_renameat2(AT_FDCWD, src, AT_FDCWD, dst, flags);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    int to = ARG(3);
+    const char *dst = argv[4];
+    int flags = ARG(5);
+    int error = ARG(6);
+    return result(do_renameat2(from, src, to, dst, flags)) != -error;
 }
+#endif

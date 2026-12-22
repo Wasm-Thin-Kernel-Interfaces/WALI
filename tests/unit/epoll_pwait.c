@@ -1,65 +1,53 @@
-// CMD: args="timeout_zero_no_event"
-// CMD: args="event_ready"
-// CMD: args="bad_maxevents"
+// setup="state flags"  args="fd flags capacity mask_size expected"
+// CMD: setup="0 1" args="46 1 1 0 0"                    # idle (POLLER, EMPTY, EPOLLIN)
+// CMD: setup="1 1" args="46 1 1 0 1"                    # readable (POLLER, READY, EPOLLIN)
+// CMD: setup="1 4" args="46 4 1 0 0"                    # filtered (POLLER, READY, EPOLLOUT)
+// CMD: setup="2 0" args="46 0 1 0 16"                   # hangup (POLLER, HANGUP, EPOLLHUP)
+// CMD: setup="3 1" args="46 1 1 0 17"                   # buffered (POLLER, BUFFERED, EPOLLIN, EPOLLIN|EPOLLHUP)
+// CMD: setup="1 1073741825" args="46 1073741825 1 8 1"  # oneshot (POLLER, READY, EPOLLIN|EPOLLONESHOT, EPOLLIN)
+// CMD: setup="0 1" args="46 1 1 4 -22"                  # short_mask (POLLER, EMPTY, EPOLLIN, -EINVAL)
+// CMD: setup="0 1" args="46 1 0 0 -22"                  # no_capacity (POLLER, EMPTY, EPOLLIN, -EINVAL)
+// CMD: setup="0 1" args="42 1 1 0 -22"                  # not_epoll (READER, EMPTY, EPOLLIN, -EINVAL)
+// CMD: setup="0 1" args="-1 1 1 0 -9"                   # invalid_fd (EMPTY, EPOLLIN, -EBADF)
 
-#include "wali_start.c"
+#include "ready_fds.h"
 #include <sys/epoll.h>
-#include <unistd.h>
-#include <string.h>
 
+enum { POLLER = 46 };
+#define COOKIE UINT64_C(0x89abcdef12345678)
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-#ifdef __wasm__
-WALI_IMPORT("SYS_epoll_create1") long wali_syscall_epoll_create1(int flags);
-WALI_IMPORT("SYS_epoll_ctl") long wali_syscall_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event);
-WALI_IMPORT("SYS_epoll_pwait") long wali_syscall_epoll_pwait(int epfd, struct epoll_event *events, int maxevents, int timeout, const void *sigmask, int sigsetsize);
-
-int wali_epoll_create1(int flags) { return (int)wali_syscall_epoll_create1(flags); }
-int wali_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) { return (int)wali_syscall_epoll_ctl(epfd, op, fd, event); }
-int wali_epoll_pwait(int epfd, struct epoll_event *events, int maxevents, int timeout) {
-    return (int)wali_syscall_epoll_pwait(epfd, events, maxevents, timeout, NULL, 8);
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 2);
+    int state = ARG(0);
+    int flags = ARG(1);
+    CHECK(setup_pipe(state) == 0);
+    CHECK(inherit_fd(epoll_create1(0), POLLER) == 0);
+    struct epoll_event ev = {.events = flags, .data.u64 = COOKIE};
+    return epoll_ctl(POLLER, EPOLL_CTL_ADD, READER, &ev);
 }
 #else
-#include <sys/syscall.h>
-int wali_epoll_create1(int flags) { return syscall(SYS_epoll_create1, flags); }
-int wali_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) { return syscall(SYS_epoll_ctl, epfd, op, fd, event); }
-int wali_epoll_pwait(int epfd, struct epoll_event *events, int maxevents, int timeout) {
-    return syscall(SYS_epoll_pwait, epfd, events, maxevents, timeout, NULL, 8);
-}
+#ifdef __wasm__
+WALI_IMPORT("SYS_epoll_pwait") long wait_event(int, struct epoll_event *, int, int, void *, int);
+#else
+#define wait_event(...) syscall(SYS_epoll_pwait, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "timeout_zero_no_event";
-
-    int epfd = wali_epoll_create1(0);
-    TEST_ASSERT(epfd >= 0);
-    int pfd[2];
-    TEST_ASSERT_EQ(pipe(pfd), 0);
-    struct epoll_event ev;
-    ev.events = EPOLLIN;
-    ev.data.fd = pfd[0];
-    TEST_ASSERT_EQ(wali_epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &ev), 0);
-
-    struct epoll_event events[2];
-    int n;
-    int ret = -1;
-
-    if (!strcmp(mode, "timeout_zero_no_event")) {
-        n = wali_epoll_pwait(epfd, events, 2, 0);
-        ret = (n == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "event_ready")) {
-        TEST_ASSERT_EQ(write(pfd[1], "X", 1), 1);
-        n = wali_epoll_pwait(epfd, events, 2, 1000);
-        ret = (n == 1 && events[0].data.fd == pfd[0] && (events[0].events & EPOLLIN)) ? 0 : -1;
-    } else if (!strcmp(mode, "bad_maxevents")) {
-        n = wali_epoll_pwait(epfd, events, 0, 0);  // maxevents <= 0 → EINVAL
-        ret = (n < 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 6);
+    int fd = ARG(1);
+    int flags = ARG(2);
+    int capacity = ARG(3);
+    int mask_size = ARG(4);
+    int expected = ARG(5);
+    struct epoll_event ev = {.events = 123, .data.u64 = 456};
+    uint64_t mask = 0;
+    long r = result(wait_event(fd, &ev, capacity, 0, mask_size ? &mask : NULL, mask_size));
+    if (expected <= 0) {
+        CHECK(r == expected);
+        return ev.events != 123 || ev.data.u64 != 456;
     }
-
-    wali_syscall_close(pfd[0]); wali_syscall_close(pfd[1]); wali_syscall_close(epfd);
-    return ret;
+    CHECK(r == 1 && ev.events == expected && ev.data.u64 == COOKIE);
+    // The byte is still queued. Only a one-shot watch should become idle.
+    return wait_event(POLLER, &ev, 1, 0, NULL, 0) != !(flags & EPOLLONESHOT);
 }
+#endif

@@ -1,33 +1,43 @@
-// CMD: args="basic"
-// CMD: args="sysname_nonempty"
-// CMD: args="release_nonempty"
+// args="error"
+// CMD: args="0"   # fields
+// CMD: args="14"  # null_out (EFAULT)
 
-#include "wali_start.c"
+#define _GNU_SOURCE
+#include "test_args.h"
 #include <sys/utsname.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_uname")))
-long __imported_wali_uname(struct utsname *buf);
-int wali_uname(struct utsname *b) { return (int)__imported_wali_uname(b); }
-#else
-#include <sys/syscall.h>
-int wali_uname(struct utsname *b) { return syscall(SYS_uname, b); }
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    struct utsname ref;
+    CHECK(uname(&ref) == 0);
+    static char fields[512];
+    snprintf(fields, sizeof(fields), "%s\n%s\n%s\n%s\n%s\n%s\n", ref.sysname, ref.nodename,
+             ref.release, ref.version, ref.machine, ref.domainname);
+    test_arg = fields;
+    return 0;
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_uname") long query(struct utsname *);
+#else
+#define query(out) syscall(SYS_uname, out)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "basic";
-
-    struct utsname u;
-    if (wali_uname(&u) != 0) return -1;
-    if (!strcmp(mode, "basic"))            return 0;
-    if (!strcmp(mode, "sysname_nonempty")) return (strlen(u.sysname) > 0) ? 0 : -1;
-    if (!strcmp(mode, "release_nonempty")) return (strlen(u.release) > 0) ? 0 : -1;
-    return -1;
+    CHECK(test_init_args() == 0 && argc >= 2);
+    int error = ARG(1);
+    if (error) return result(query(NULL)) != -error;
+    struct { struct utsname u; char guard; } buf;
+    memset(&buf, '!', sizeof(buf));
+    CHECK(argc == 3 && query(&buf.u) == 0 && buf.guard == '!');
+    const char *fields[] = {buf.u.sysname, buf.u.nodename, buf.u.release, buf.u.version,
+                            buf.u.machine, buf.u.domainname};
+    const char *ref = argv[2];
+    for (int i = 0; i < 6; i++) {
+        size_t len = strnlen(fields[i], sizeof(buf.u.sysname));
+        CHECK(len < sizeof(buf.u.sysname) && !strncmp(ref, fields[i], len) && ref[len] == '\n');
+        ref += len + 1;
+    }
+    return *ref != 0;
 }
+#endif

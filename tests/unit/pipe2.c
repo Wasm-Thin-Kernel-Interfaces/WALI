@@ -1,58 +1,29 @@
-// CMD: args="both"
-// CMD: args="cloexec_only"
-// CMD: args="nonblock_only"
-// CMD: args="none"
-// CMD: args="bad_flags"
+// args="flags error"
+// CMD: args="0 0"        # defaults
+// CMD: args="524288 0"   # cloexec (O_CLOEXEC)
+// CMD: args="2048 0"     # nonblock (O_NONBLOCK)
+// CMD: args="526336 0"   # combined (O_CLOEXEC|O_NONBLOCK)
+// CMD: args="2 22"       # read_write (O_RDWR, EINVAL)
+// CMD: args="1024 22"    # append (O_APPEND, EINVAL)
+// CMD: args="524352 22"  # mixed (O_CLOEXEC|O_CREAT, EINVAL)
+// CMD: args="0 14"       # null_out (EFAULT)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_pipe2")))
-long __imported_wali_pipe2(int *pipefd, int flags);
-int wali_pipe2(int *pipefd, int flags) { return (int)__imported_wali_pipe2(pipefd, flags); }
-#else
-#include <sys/syscall.h>
-int wali_pipe2(int *pipefd, int flags) { return syscall(SYS_pipe2, pipefd, flags); }
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
+#define _GNU_SOURCE
+#include "test_args.h"
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "both";
-
-    int flags = 0;
-    int expect_cloexec = 0, expect_nonblock = 0;
-    int expect_ok = 1;
-    if (!strcmp(mode, "both"))           { flags = O_CLOEXEC | O_NONBLOCK; expect_cloexec = 1; expect_nonblock = 1; }
-    else if (!strcmp(mode, "cloexec_only"))  { flags = O_CLOEXEC; expect_cloexec = 1; }
-    else if (!strcmp(mode, "nonblock_only")) { flags = O_NONBLOCK; expect_nonblock = 1; }
-    else if (!strcmp(mode, "none"))      { flags = 0; }
-    else if (!strcmp(mode, "bad_flags")) { flags = 0xDEAD0000; expect_ok = 0; }
-    else return -1;
-
-    int pipefd[2];
-    long r = wali_pipe2(pipefd, flags);
-    int success = (r == 0);
-    if (success != expect_ok) return -1;
-    if (!success) return 0;
-
-    int ret = 0;
-    long fd_flags = wali_syscall_fcntl(pipefd[0], F_GETFD, 0);
-    long fl_flags = wali_syscall_fcntl(pipefd[0], F_GETFL, 0);
-    if (fd_flags < 0 || fl_flags < 0) ret = -1;
-    else {
-        int has_cloexec = (fd_flags & FD_CLOEXEC) ? 1 : 0;
-        int has_nonblock = (fl_flags & O_NONBLOCK) ? 1 : 0;
-        if (has_cloexec != expect_cloexec || has_nonblock != expect_nonblock) ret = -1;
+    CHECK(test_init_args() == 0 && argc == 3);
+    int requested_flags = ARG(1);
+    int error = ARG(2);
+    int fds[] = {-1, -1};
+    CHECK(result(wali_syscall_pipe2(error == EFAULT ? NULL : fds, requested_flags)) == -error);
+    if (error) return fds[0] != -1 || fds[1] != -1;
+    CHECK(fds[0] >= 0 && fds[1] >= 0 && fds[0] != fds[1]);
+    for (int i = 0; i < 2; i++) {
+        CHECK(wali_syscall_fcntl(fds[i], F_GETFD, 0) == (requested_flags & O_CLOEXEC ? FD_CLOEXEC : 0));
+        long flags = wali_syscall_fcntl(fds[i], F_GETFL, 0);
+        CHECK(flags >= 0 && (flags & O_ACCMODE) == (i ? O_WRONLY : O_RDONLY));
+        CHECK((flags & O_NONBLOCK) == (requested_flags & O_NONBLOCK));
     }
-
-    wali_syscall_close(pipefd[0]);
-    wali_syscall_close(pipefd[1]);
-    return ret;
+    return 0;
 }

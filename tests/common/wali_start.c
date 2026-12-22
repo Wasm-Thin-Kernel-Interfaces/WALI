@@ -22,7 +22,6 @@ int test(void);
 // We export "_start" for the Wasm entrypoint
 __attribute__((export_name("_start")))
 void _start(void) {
-  // TODO: Fetch args from WALI environment if possible
 #else
 int main(int _argc, char **_argv) {
   argc = _argc;

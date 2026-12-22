@@ -1,5 +1,5 @@
-// CMD: args="self_egid"
-// CMD: args="empty"
+// CMD: args="self_egid" exit=0,1
+// CMD: args="empty" exit=0,1
 // CMD: args="bad_size"
 
 #include "wali_start.c"

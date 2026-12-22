@@ -1,64 +1,35 @@
-# WALI Test Suite
+# WALI tests
 
-This folder contains the test suite for end-to-end testing of WALI ecosystems using differential testing against a native ELF binary.
+Each [unit source](unit/) → native ELF, Wasm module, native hooks.
 
-## Running tests
-
-```bash
-make all                                  # build all three artifacts per test
-python3 run_tests.py                      # full suite
-python3 run_tests.py -f open chmod        # subset
-python3 run_tests.py -v                   # verbose, prints all output
-python3 run_tests.py --config other.toml  # alternate engine config
+```sh
+make all
+python3 run_tests.py                      # all suites
+python3 run_tests.py -f read write -v     # selected suites, verbose
+python3 run_tests.py --config other.toml  # default engines.toml
+python3 -m unittest test_runner           # runner checks
+make rebuild-wasm                         # refresh .wasm and .wat with wasm2wat
+python3 count_syscalls.py --coverage      # runs and imports per syscall
 ```
 
-### Engine config
+## Unit tests
 
-`--config` points at a TOML file with one or more `[[engines]]` tables — every entry is a WASM engine the suite runs each test against. Default is [engines.toml](engines.toml):
+One `// CMD:` per run. No directive → one run without arguments.
 
-```toml
-[[engines]]
-name = "iwasm"
-command = "../iwasm"
-args = ["{verbose_arg}", "--env-file={env_file}", "{wasm_file}", "{args}"]
-verbose_arg = "-v=5"
+```c
+// CMD: setup="file_rw 8" args="42 5 2 89"  # short read at EOF
 ```
 
-- `command` — engine binary.
-- `args` — argv template. Supported placeholders: `{wasm_file}` (the `.wasm` path), `{env_file}` (per-run env file written by the runner), `{verbose_arg}` (substituted with `verbose_arg` only when `-v` is passed; empty otherwise), `{args}` (test args from `// CMD: args=...`; if omitted from the template, test args are appended at the end).
-- `verbose_arg` — engine-specific verbose flag.
+| Field | Destination |
+|---|---|
+| `setup` | Native `test_setup()` before exec, from `argv[0]` |
+| `args` | `test()` after `test_init_args()`, from `argv[1]` |
+| `cleanup` | Native `test_cleanup()` after exit, defaults to `setup` |
+| `env` | Space-separated `KEY=value` pairs |
+| `exit` | Allowed exit codes, default `0`. Both targets must match. |
 
-## Anatomy of a unit test
-
-A test must:
-
-1. `#include "wali_start.c"`.
-2. Define `int test(void)` returning 0 on success, non-zero on failure. Pass/fail is signaled via the return value — printed output is not compared.
-
-Optionally:
-
-- **`// CMD:` directives** at the top of the file drive parameterized runs. Each line produces one full setup → test → cleanup cycle. Recognized keys (shell-quoted): `setup="..."`, `args="..."`, `cleanup="..."`, `env="K=V K2=V2"`. If `cleanup=` is omitted it defaults to `setup=` args.
-- **`test_setup(argc, argv)` / `test_cleanup(argc, argv)`** inside `#ifdef WALI_TEST_WRAPPER`. The guard keeps libc-heavy fixture code out of the WASM build while still compiling it into the hooks wrapper.
-- **`test_init_args()`** at the start of `test()` if you read `argv` — required under WASM to populate argc/argv from WALI imports (no-op natively).
-
-**`argv` indexing — note the asymmetry between `test()` and `test_setup`/`test_cleanup`:**
-
-- Inside `test()`, `argv` follows the standard C convention. `argv[0]` is the program path (the test binary or the `.wasm` file); user args from `// CMD: args=...` start at `argv[1]`. So `argc >= 1 + N` where `N` is the number of user args.
-- Inside `test_setup` / `test_cleanup`, the hooks wrapper has already stripped the program path and the `setup`/`cleanup` sub-command before invoking the hook. `argv[0]` is the **first** user arg from `// CMD: setup=...` / `cleanup=...`. So `argc == N` exactly.
-
-This means a `// CMD: args="ok 0777 /tmp/f"` line is read inside `test()` as `argv[1]="ok"`, `argv[2]="0777"`, `argv[3]="/tmp/f"`, but a `// CMD: setup="0644 /tmp/f"` line is read inside `test_setup` as `argv[0]="0644"`, `argv[1]="/tmp/f"`.
-
-See [unit/chmod.c](unit/chmod.c) for a representative example, or [unit/open.c](unit/open.c) for one that uses `// CMD:` directives to parameterize a single `test()` over multiple runs.
-
-## Architecture
-
-Every test in [unit/](unit/) compiles from a single `.c` source into **both** a native ELF binary and a WASM module. [run_tests.py](run_tests.py) runs both and compares exit codes — divergence means WALI exposes different semantics under WASM than the host kernel does natively.
-
-The harness in [common/](common/) is what makes one source file work for both targets:
-
-- **[wali_start.c](common/wali_start.c)** — included as a header by every test. Emits `_start` under `__wasm__`, `main` otherwise. Suppressed when `WALI_TEST_WRAPPER` is defined so the same source can also be linked into the hooks binary.
-- **[hooks_main.c](common/hooks_main.c)** — provides `main()` for a native-only `<name>_hooks` wrapper that runs `test_setup` / `test_cleanup` (defined as weak symbols, optionally overridden by the test). The runner invokes this wrapper before/after the test to manage fixtures.
-- **[wali_syscall_utils.h](common/wali_syscall_utils.h)** — `wali_syscall_*` wrappers that bind to WALI imports under WASM and to libc/raw syscalls natively. The seam that lets test bodies be target-agnostic.
-- **[wali_test_helpers.h](common/wali_test_helpers.h)** — `TEST_ASSERT_EQ` / `TEST_ASSERT_NE` / `TEST_LOG` macros that write directly via `wali_syscall_write` so they work identically under WASM (no libc dependency).
-
-The [Makefile](Makefile) builds three artifacts per `unit/<name>.c`: `bin/unit/wasm/<name>.wasm`, `bin/unit/elf/<name>`, and `bin/unit/elf/<name>_hooks` (the last with `-DWALI_TEST_WRAPPER`).
+- Shell-quoted lists. Private directory per target and run.
+- [Native hooks](common/hooks_main.c) under `WALI_TEST_WRAPPER`. Inherited descriptors via `inherit_fd()`, extra argument via `test_arg`.
+- [Helpers](common/test_args.h) — `ARG(i)` for decimal integers, `result()` for negative errno, `CHECK()` for assertions.
+- `optional_arg()` maps `-` to NULL. `decode_bytes()` expands literal `\0` in binary fields.
+- Examples — [guest buffer check](unit/read.c), [native file check](unit/write.c), [child process setup](unit/wait4.c).

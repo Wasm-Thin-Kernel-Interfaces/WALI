@@ -1,60 +1,33 @@
-// CMD: args="ok_dir /tmp"
-// CMD: args="ok_root /"
-// CMD: setup="/tmp/wali_fchdir_file" args="not_dir /tmp/wali_fchdir_file" cleanup="/tmp/wali_fchdir_file"
-// CMD: args="bad_fd ."
+// args="fd error"
+// CMD: args="44 0"   # directory (DIR_FD)
+// CMD: args="45 0"   # path_only (PATH_FD)
+// CMD: args="50 0"   # deleted (DELETED_DIR)
+// CMD: args="42 20"  # regular (FILE_FD, ENOTDIR)
+// CMD: args="48 20"  # unlinked (REMOVED_FD, ENOTDIR)
+// CMD: args="47 20"  # socket (SOCKET_FD, ENOTDIR)
+// CMD: args="46 20"  # pipe (PIPE_FD, ENOTDIR)
+// CMD: args="-1 9"   # invalid_fd (EBADF)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "fd_fixture.h"
 
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-WALI_IMPORT("SYS_fchdir") long wali_syscall_fchdir(int fd);
-int wali_fchdir(int fd) { return (int)wali_syscall_fchdir(fd); }
+WALI_IMPORT("SYS_fchdir") long do_fchdir(int);
 #else
-#include <sys/syscall.h>
-int wali_fchdir(int fd) { return syscall(SYS_fchdir, fd); }
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    unlink(argv[0]);
-    return 0;
-}
+#define do_fchdir(...) syscall(SYS_fchdir, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    int fd;
-    int expect_ok = 1;
-
-    if (!strcmp(mode, "bad_fd")) {
-        fd = 99999;
-        expect_ok = 0;
-    } else if (!strcmp(mode, "ok_dir") || !strcmp(mode, "ok_root")) {
-        fd = wali_syscall_open(path, O_RDONLY | O_DIRECTORY, 0);
-        if (fd < 0) return -1;
-    } else if (!strcmp(mode, "not_dir")) {
-        // Open a regular file → fchdir on it must fail with ENOTDIR.
-        fd = wali_syscall_open(path, O_RDONLY, 0);
-        if (fd < 0) return -1;
-        expect_ok = 0;
-    } else {
-        return -1;
-    }
-
-    long r = wali_fchdir(fd);
-    if (strcmp(mode, "bad_fd") != 0) wali_syscall_close(fd);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 3);
+    int fd = ARG(1);
+    int error = ARG(2);
+    char before[4096], after[4096];
+    long n = wali_syscall_getcwd(before, sizeof(before));
+    CHECK(n > 0 && n + 4 <= sizeof(before));
+    CHECK(result(do_fchdir(fd)) == -error);
+    if (fd == DELETED_DIR) return result(wali_syscall_getcwd(after, sizeof(after))) != -ENOENT;
+    if (!error) memcpy(before + n - 1, "/dir", 5);
+    CHECK(wali_syscall_getcwd(after, sizeof(after)) == n + (error ? 0 : 4));
+    return strcmp(after, before) != 0;
 }
+#endif

@@ -1,78 +1,44 @@
-// CMD: setup="file:/tmp/newfstatat_a"        args="file        /tmp/newfstatat_a"  cleanup="/tmp/newfstatat_a"
-// CMD: setup="dir:/tmp/newfstatat_d"          args="dir         /tmp/newfstatat_d"  cleanup="dir:/tmp/newfstatat_d"
-// CMD: setup="symlink:/tmp/newfstatat_s /tmp/newfstatat_t" args="symlink_nofollow /tmp/newfstatat_s" cleanup="/tmp/newfstatat_s /tmp/newfstatat_t"
-// CMD:                                         args="missing     /tmp/newfstatat_no"  cleanup=""
+// args="fd flags path error mode size links"
+// CMD: args="42 0 file 0 33184 4 2"        # file (DIR_FD, S_IFREG|0640)
+// CMD: args="42 0 empty 0 16872 -1 0"      # directory (DIR_FD, S_IFDIR|0750)
+// CMD: args="42 0 fifo 0 4480 0 1"         # fifo (DIR_FD, S_IFIFO|0600)
+// CMD: args="42 0 absent 2 0 0 0"          # missing (DIR_FD, ENOENT)
+// CMD: args="42 0 file/child 20 0 0 0"     # bad_component (DIR_FD, ENOTDIR)
+// CMD: args="42 0 subdir/ 0 16872 -1 0"    # trailing_slash (DIR_FD, S_IFDIR|0750)
+// CMD: args="42 0 loop/child 40 0 0 0"     # intermediate (DIR_FD, ELOOP)
+// CMD: args="42 0 link 0 33184 4 2"        # follow (DIR_FD, S_IFREG|0640)
+// CMD: args="42 0 dangling 2 0 0 0"        # dangling (DIR_FD, ENOENT)
+// CMD: args="42 256 dangling 0 40960 6 1"  # nofollow (DIR_FD, AT_SYMLINK_NOFOLLOW, S_IFLNK)
+// CMD: args="43 4096 '' 0 33184 4 2"       # empty_path (FILE_FD, AT_EMPTY_PATH, S_IFREG|0640)
+// CMD: args="-1 0 file 9 0 0 0"            # bad_fd (EBADF)
+// CMD: args="42 -1 file 22 0 0 0"          # bad_flags (DIR_FD, EINVAL)
+// CMD: args="-100 0 dir/exec 0 33256 6 1"  # cwd (AT_FDCWD, S_IFREG|0750)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <string.h>
+#include "path_fixture.h"
 
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-#ifndef AT_SYMLINK_NOFOLLOW
-#define AT_SYMLINK_NOFOLLOW 0x100
-#endif
-
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_newfstatat")))
-long __imported_wali_newfstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags);
-int wali_newfstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
-    return (int)__imported_wali_newfstatat(dirfd, pathname, statbuf, flags);
-}
+WALI_IMPORT("SYS_newfstatat") long do_newfstatat(int, const char *, struct stat *, int);
 #else
-#include <sys/syscall.h>
-int wali_newfstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
-    return syscall(SYS_newfstatat, dirfd, pathname, statbuf, flags);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "file:", 5)) {
-        int fd = open(argv[0] + 5, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) { write(fd, "DATA", 4); close(fd); }
-    } else if (!strncmp(argv[0], "dir:", 4)) {
-        rmdir(argv[0] + 4);
-        return mkdir(argv[0] + 4, 0755);
-    } else if (!strncmp(argv[0], "symlink:", 8)) {
-        if (argc < 2) return -1;
-        const char *link = argv[0] + 8;
-        const char *target = argv[1];
-        int fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-        unlink(link);
-        return symlink(target, link);
-    }
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) {
-        if (!strncmp(argv[i], "dir:", 4)) rmdir(argv[i] + 4);
-        else unlink(argv[i]);
-    }
-    return 0;
-}
+#define do_newfstatat(...) syscall(SYS_newfstatat, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    struct stat st;
-    int flags = 0;
-    if (!strcmp(mode, "symlink_nofollow")) flags = AT_SYMLINK_NOFOLLOW;
-
-    long r = wali_newfstatat(AT_FDCWD, path, &st, flags);
-
-    if (!strcmp(mode, "missing")) return (r < 0) ? 0 : -1;
-    if (r != 0) return -1;
-    if (!strcmp(mode, "file"))             return S_ISREG(st.st_mode) ? 0 : -1;
-    if (!strcmp(mode, "dir"))              return S_ISDIR(st.st_mode) ? 0 : -1;
-    if (!strcmp(mode, "symlink_nofollow")) return S_ISLNK(st.st_mode) ? 0 : -1;
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 8);
+    int fd = ARG(1);
+    int flags = ARG(2);
+    const char *path = argv[3];
+    int error = ARG(4);
+    int mode = ARG(5);
+    int size = ARG(6);
+    int links = ARG(7);
+    struct stat st = {0};
+    CHECK(result(do_newfstatat(fd, path, &st, flags)) == -error);
+    if (error) return 0;
+    CHECK((st.st_mode & S_IFMT) == (mode & S_IFMT));
+    if (!S_ISLNK(st.st_mode)) CHECK((st.st_mode & 0777) == (mode & 0777));
+    if (size >= 0) CHECK(st.st_size == size);
+    if (links) CHECK(st.st_nlink == links);
+    return 0;
 }
+#endif

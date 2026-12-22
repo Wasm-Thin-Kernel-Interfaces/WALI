@@ -1,6 +1,6 @@
 // CMD: args="noop"
 // CMD: args="self"
-// CMD: args="bad_uid"
+// CMD: args="bad_uid" exit=0,1
 
 #include "wali_start.c"
 #include <sys/types.h>

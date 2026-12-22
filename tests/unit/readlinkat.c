@@ -1,66 +1,38 @@
-// CMD: setup="symlink:/tmp/rla_a /tmp/rla_a_target" args="ok       /tmp/rla_a /tmp/rla_a_target" cleanup="/tmp/rla_a /tmp/rla_a_target"
-// CMD:                                                args="missing  /tmp/rla_no /tmp/rla_no"     cleanup=""
-// CMD: setup="file:/tmp/rla_b"                       args="not_link /tmp/rla_b /tmp/rla_b"        cleanup="/tmp/rla_b"
+// args="fd path size expected bytes"
+// CMD: args="42 link 8 4 file"        # room (DIR_FD)
+// CMD: args="42 link 4 4 file"        # exact (DIR_FD)
+// CMD: args="42 link 2 2 fi"          # truncate (DIR_FD)
+// CMD: args="42 link 0 -22 ''"        # zero (DIR_FD, -EINVAL)
+// CMD: args="42 dangling 8 6 absent"  # dangling (DIR_FD)
+// CMD: args="42 loop 8 4 loop"        # self (DIR_FD)
+// CMD: args="42 file 8 -22 ''"        # regular (DIR_FD, -EINVAL)
+// CMD: args="42 absent 8 -2 ''"       # missing (DIR_FD, -ENOENT)
+// CMD: args="42 file/child 8 -20 ''"  # bad_component (DIR_FD, -ENOTDIR)
+// CMD: args="-1 link 8 -9 ''"         # bad_fd (-EBADF)
+// CMD: args="44 '' 8 4 file"          # link_fd (LINK_FD)
+// CMD: args="-100 dir/link 8 4 file"  # cwd (AT_FDCWD)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
-#ifndef AT_FDCWD
-#define AT_FDCWD -100
-#endif
-
+#ifndef WALI_TEST_WRAPPER
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_readlinkat")))
-long __imported_wali_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
-long wali_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
-    return (long)__imported_wali_readlinkat(dirfd, pathname, buf, bufsiz);
-}
+WALI_IMPORT("SYS_readlinkat") long do_readlinkat(int, const char *, char *, size_t);
 #else
-#include <sys/syscall.h>
-long wali_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
-    return syscall(SYS_readlinkat, dirfd, pathname, buf, bufsiz);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "file:", 5)) {
-        int fd = open(argv[0] + 5, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-    } else if (!strncmp(argv[0], "symlink:", 8)) {
-        if (argc < 2) return -1;
-        const char *link = argv[0] + 8;
-        const char *target = argv[1];
-        int fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) close(fd);
-        unlink(link);
-        return symlink(target, link);
-    }
-    return 0;
-}
-int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) unlink(argv[i]);
-    return 0;
-}
+#define do_readlinkat(...) syscall(SYS_readlinkat, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 4) return -1;
-    const char *mode = argv[1];
+    CHECK(test_init_args() == 0 && argc == 6);
+    int fd = ARG(1);
     const char *path = argv[2];
-    const char *target = argv[3];
-
-    char buf[64];
-    long r = wali_readlinkat(AT_FDCWD, path, buf, sizeof(buf));
-    if (!strcmp(mode, "missing"))   return (r < 0) ? 0 : -1;
-    if (!strcmp(mode, "not_link"))  return (r < 0) ? 0 : -1;
-    if (!strcmp(mode, "ok")) {
-        if (r < 0 || r >= (long)sizeof(buf)) return -1;
-        buf[r] = '\0';
-        return (strcmp(buf, target) == 0) ? 0 : -1;
-    }
-    return -1;
+    int size = ARG(3);
+    int want = ARG(4);
+    const char *bytes = argv[5];
+    char buf[] = "##########", expected[] = "##########";
+    size_t length = strlen(bytes);
+    CHECK(length < sizeof(expected) && length == (want > 0 ? (size_t)want : 0));
+    memcpy(expected + 1, bytes, length);
+    CHECK(result(do_readlinkat(fd, path, buf + 1, size)) == want);
+    return memcmp(buf, expected, sizeof(buf)) != 0;
 }
+#endif

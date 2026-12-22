@@ -1,70 +1,49 @@
-// CMD: args="empty_timeout"
-// CMD: args="ready_after_write"
-// CMD: args="timeout_zero"
-// CMD: args="nfds_zero"
+// setup="state"  args="state read_fd write_fd nfds timeout expected"
+// CMD: setup="0" args="0 42 -1 43 1 0"    # empty (EMPTY, READER, READER+1)
+// CMD: setup="1" args="1 42 -1 43 0 1"    # readable (READY, READER, READER+1)
+// CMD: setup="0" args="0 -1 43 44 0 1"    # writable (EMPTY, WRITER, WRITER+1)
+// CMD: setup="1" args="1 42 43 44 0 2"    # both (READY, READER, WRITER, WRITER+1)
+// CMD: setup="0" args="0 42 43 44 0 1"    # filter (EMPTY, READER, WRITER, WRITER+1)
+// CMD: setup="2" args="2 42 -1 43 0 1"    # eof (HANGUP, READER, READER+1)
+// CMD: setup="1" args="1 42 -1 43 -1 1"   # no_timeout (READY, READER, READER+1)
+// CMD: setup="0" args="0 -1 -1 0 1 0"     # no_fds (EMPTY)
+// CMD: setup="0" args="0 63 -1 64 0 -9"   # invalid (EMPTY, INVALID, INVALID+1, -EBADF)
+// CMD: setup="0" args="0 -1 -1 -1 0 -22"  # negative (EMPTY, -EINVAL)
 
-#include "wali_start.c"
+#include "ready_fds.h"
 #include <sys/select.h>
-#include <sys/time.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_select")))
-long __imported_wali_select(int nfds, fd_set *r, fd_set *w, fd_set *e, struct timeval *t);
-int wali_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t) { return (int)__imported_wali_select(n, r, w, e, t); }
-#else
-#include <sys/syscall.h>
-int wali_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t) {
-#ifdef SYS_select
-    return syscall(SYS_select, n, r, w, e, t);
-#else
-    sigset_t s; sigemptyset(&s);
-    struct timespec ts = { .tv_sec = t ? t->tv_sec : 0, .tv_nsec = t ? t->tv_usec * 1000L : 0 };
-    return syscall(SYS_pselect6, n, r, w, e, t ? &ts : NULL, &s);
-#endif
-}
-#endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    enum state state = ARG(0);
+    return setup_pipe(state);
+}
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_select") long wait_fds(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+#else
+#define wait_fds select
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "empty_timeout";
-
-    if (!strcmp(mode, "nfds_zero")) {
-        struct timeval tv = {0, 1000};  // 1ms
-        long r = wali_select(0, NULL, NULL, NULL, &tv);
-        return (r == 0) ? 0 : -1;
-    }
-
-    int pfd[2];
-    if (wali_syscall_pipe2(pfd, 0) != 0) return -1;
-    fd_set rfds;
-    int ret = -1;
-
-    if (!strcmp(mode, "empty_timeout")) {
-        FD_ZERO(&rfds); FD_SET(pfd[0], &rfds);
-        struct timeval tv = {0, 1000};
-        long r = wali_select(pfd[0] + 1, &rfds, NULL, NULL, &tv);
-        ret = (r == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "timeout_zero")) {
-        FD_ZERO(&rfds); FD_SET(pfd[0], &rfds);
-        struct timeval tv = {0, 0};
-        long r = wali_select(pfd[0] + 1, &rfds, NULL, NULL, &tv);
-        ret = (r == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "ready_after_write")) {
-        if (wali_syscall_write(pfd[1], "A", 1) != 1) goto out;
-        FD_ZERO(&rfds); FD_SET(pfd[0], &rfds);
-        struct timeval tv = {1, 0};
-        long r = wali_select(pfd[0] + 1, &rfds, NULL, NULL, &tv);
-        ret = (r == 1 && FD_ISSET(pfd[0], &rfds)) ? 0 : -1;
-    }
-
-out:
-    wali_syscall_close(pfd[0]);
-    wali_syscall_close(pfd[1]);
-    return ret;
+    CHECK(test_init_args() == 0 && argc == 7);
+    enum state state = ARG(1);
+    int read_fd = ARG(2);
+    int write_fd = ARG(3);
+    int nfds = ARG(4);
+    int timeout = ARG(5);
+    int expected = ARG(6);
+    fd_set readers, writers;
+    FD_ZERO(&readers);
+    FD_ZERO(&writers);
+    if (read_fd >= 0) FD_SET(read_fd, &readers);
+    if (write_fd >= 0) FD_SET(write_fd, &writers);
+    struct timeval ts = {0, timeout * 1000L};
+    CHECK(result(wait_fds(nfds, &readers, &writers, NULL, timeout < 0 ? NULL : &ts)) == expected);
+    if (expected < 0) return 0;
+    CHECK(!!FD_ISSET(READER, &readers) == (read_fd == READER && state != EMPTY));
+    CHECK(!!FD_ISSET(WRITER, &writers) == (write_fd == WRITER));
+    return 0;
 }
+#endif

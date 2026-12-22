@@ -1,54 +1,41 @@
-// CMD: args="set_get"
-// CMD: args="disable"
-// CMD: args="query_only"
+// args="size flags error initial"
+// CMD: args="65536 0 0 0"   # install (SIZE)
+// CMD: args="65536 0 0 1"   # replace (SIZE)
+// CMD: args="0 2 0 1"       # clear (SS_DISABLE)
+// CMD: args="0 2 0 0"       # inactive (SS_DISABLE)
+// CMD: args="1 0 12 1"      # too_small (ENOMEM)
+// CMD: args="0 0 12 0"      # empty (ENOMEM)
+// CMD: args="65536 4 22 1"  # bad_flags (SIZE, EINVAL)
+// CMD: args="65536 3 22 0"  # conflict (SIZE, SS_ONSTACK|SS_DISABLE, EINVAL)
 
-#include "wali_start.c"
-#include <signal.h>
-#include <stdlib.h>
-#include <string.h>
+#include "test_args.h"
 
+enum { SIZE = 65536 };
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_sigaltstack")))
-long __imported_wali_sigaltstack(const stack_t *ss, stack_t *old_ss);
-int wali_sigaltstack(const stack_t *s, stack_t *o) { return (int)__imported_wali_sigaltstack(s, o); }
+WALI_IMPORT("SYS_sigaltstack") long change(const stack_t *, stack_t *);
 #else
-#include <sys/syscall.h>
-int wali_sigaltstack(const stack_t *s, stack_t *o) { return syscall(SYS_sigaltstack, s, o); }
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define change(...) syscall(SYS_sigaltstack, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "set_get";
-
-    char *mem = (char *)malloc(SIGSTKSZ);
-    if (!mem) return -1;
-
-    int ret = -1;
-    if (!strcmp(mode, "set_get")) {
-        stack_t ss = { .ss_sp = mem, .ss_size = SIGSTKSZ, .ss_flags = 0 };
-        if (wali_sigaltstack(&ss, NULL) != 0) goto out;
-        stack_t got;
-        memset(&got, 0, sizeof(got));
-        if (wali_sigaltstack(NULL, &got) != 0) goto out;
-        ret = (got.ss_sp == mem && got.ss_size == SIGSTKSZ) ? 0 : -1;
-        // Disable so the freed memory isn't kept around as the alt stack.
-        ss.ss_flags = SS_DISABLE;
-        wali_sigaltstack(&ss, NULL);
-    } else if (!strcmp(mode, "disable")) {
-        stack_t off = { .ss_flags = SS_DISABLE };
-        ret = (wali_sigaltstack(&off, NULL) == 0) ? 0 : -1;
-    } else if (!strcmp(mode, "query_only")) {
-        stack_t got;
-        memset(&got, 0, sizeof(got));
-        ret = (wali_sigaltstack(NULL, &got) == 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int size = ARG(1);
+    int flags = ARG(2);
+    int error = ARG(3);
+    int initial = ARG(4);
+    static char first[SIZE], second[SIZE];
+    stack_t original = {.ss_sp = first, .ss_size = SIZE};
+    stack_t request = {.ss_sp = second, .ss_size = size, .ss_flags = flags};
+    stack_t old = {0}, current = {0}, off = {.ss_flags = SS_DISABLE};
+    CHECK(change(initial ? &original : &off, NULL) == 0);
+    CHECK(result(change(&request, &old)) == -error);
+    if (!error) {
+        if (initial) CHECK(old.ss_sp == first && old.ss_size == SIZE);
+        else CHECK(old.ss_flags & SS_DISABLE);
     }
-
-out:
-    free(mem);
-    return ret;
+    CHECK(change(NULL, &current) == 0);
+    if (error ? !initial : flags == SS_DISABLE)
+        return !(current.ss_flags & SS_DISABLE);
+    CHECK(current.ss_flags == 0 && current.ss_size == SIZE);
+    return current.ss_sp != (error ? first : second);
 }

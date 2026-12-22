@@ -1,56 +1,51 @@
-// CMD: setup="src:/tmp/ren_a"  args="ok          /tmp/ren_a /tmp/ren_a_dst"   cleanup="/tmp/ren_a /tmp/ren_a_dst"
-// CMD:                          args="src_missing /tmp/ren_no /tmp/ren_dst"    cleanup=""
-// CMD: setup="both:/tmp/ren_b /tmp/ren_b_dst" args="overwrite /tmp/ren_b /tmp/ren_b_dst" cleanup="/tmp/ren_b /tmp/ren_b_dst"
+// args="src dst error"  cleanup="effect"
+// CMD: args="dir/file dir/new 0" cleanup="1"             # move (MOVED)
+// CMD: args="dir/file dir/exec 0" cleanup="2"            # replace (REPLACED)
+// CMD: args="dir/file dir/hard 0" cleanup="0"            # same_inode (UNCHANGED)
+// CMD: args="dir/link dir/new 0" cleanup="3"             # symlink (MOVED_LINK)
+// CMD: args="dir/empty dir/new 0" cleanup="4"            # directory (MOVED_DIR)
+// CMD: args="dir/absent dir/new 2" cleanup="0"           # missing (ENOENT, UNCHANGED)
+// CMD: args="dir/file dir/empty 21" cleanup="0"          # file_to_dir (EISDIR, UNCHANGED)
+// CMD: args="dir/empty dir/file 20" cleanup="0"          # dir_to_file (ENOTDIR, UNCHANGED)
+// CMD: args="dir/empty dir/empty/nested 22" cleanup="0"  # into_self (EINVAL, UNCHANGED)
+// CMD: args="dir/file dir/file/new 20" cleanup="0"       # not_dir (ENOTDIR, UNCHANGED)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
+#include "path_fixture.h"
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_rename")))
-long __imported_wali_rename(const char *oldpath, const char *newpath);
-int wali_rename(const char *oldpath, const char *newpath) { return (int)__imported_wali_rename(oldpath, newpath); }
-#else
-#include <sys/syscall.h>
-int wali_rename(const char *oldpath, const char *newpath) {
-#ifdef SYS_rename
-    return syscall(SYS_rename, oldpath, newpath);
-#else
-    return syscall(SYS_renameat, AT_FDCWD, oldpath, AT_FDCWD, newpath);
-#endif
-}
-#endif
+enum effect { UNCHANGED, MOVED, REPLACED, MOVED_LINK, MOVED_DIR, SWAPPED };
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "src:", 4)) {
-        int fd = open(argv[0] + 4, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) { write(fd, "DATA", 4); close(fd); }
-    } else if (!strncmp(argv[0], "both:", 5)) {
-        if (argc < 2) return -1;
-        int fd = open(argv[0] + 5, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) { write(fd, "SRC", 3); close(fd); }
-        fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) { write(fd, "DST", 3); close(fd); }
-    }
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) unlink(argv[i]);
-    return 0;
+    CHECK(argc == 1);
+    enum effect effect = ARG(0);
+    struct stat st;
+    switch (effect) {
+    case MOVED: return !(missing("dir/file") && same_node("dir/new", "dir/hard"));
+    case REPLACED: return !(missing("dir/file") && same_node("dir/exec", "dir/hard"));
+    case MOVED_LINK: return !(missing("dir/link") && has_target("dir/new", TARGET));
+    case MOVED_DIR: return !(missing("dir/empty") && !stat("dir/new", &st) && S_ISDIR(st.st_mode));
+    case SWAPPED:
+        CHECK(same_node("dir/exec", "dir/hard"));
+        return check_file("dir/file", "script", 6);
+    case UNCHANGED:
+        CHECK(missing("dir/new") && same_node("dir/file", "dir/hard"));
+        CHECK(!stat("dir/empty", &st) && S_ISDIR(st.st_mode));
+        return check_file("dir/exec", "script", 6);
+    }
+    return -1;
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_rename") long do_rename(const char *, const char *);
+#else
+#define do_rename(...) rename(__VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 4) return -1;
-    const char *mode = argv[1];
-    const char *src = argv[2];
-    const char *dst = argv[3];
-
-    int expect_ok = strcmp(mode, "src_missing") != 0;
-    long r = wali_rename(src, dst);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 4);
+    const char *src = argv[1];
+    const char *dst = argv[2];
+    int error = ARG(3);
+    return result(do_rename(src, dst)) != -error;
 }
+#endif

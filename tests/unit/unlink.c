@@ -1,54 +1,38 @@
-// CMD: setup="/tmp/unlink_a" args="ok      /tmp/unlink_a"  cleanup="/tmp/unlink_a"
-// CMD:                        args="missing /tmp/unlink_no" cleanup=""
-// CMD: setup="dir:/tmp/unlink_d" args="dir   /tmp/unlink_d" cleanup="dir:/tmp/unlink_d"
+// args="path error"  cleanup="error removed"
+// CMD: args="dir/absent 2" cleanup="2 -"               # missing (ENOENT)
+// CMD: args="dir/file/child 20" cleanup="20 -"         # not_dir (ENOTDIR)
+// CMD: args="dir/loop/child 40" cleanup="40 -"         # loop_parent (ELOOP)
+// CMD: args="dir/file 0" cleanup="0 dir/file"          # regular
+// CMD: args="dir/dangling 0" cleanup="0 dir/dangling"  # dangling
+// CMD: args="dir/link 0" cleanup="0 dir/link"          # symlink
+// CMD: args="dir/loop 0" cleanup="0 dir/loop"          # self_loop
+// CMD: args="dir/fifo 0" cleanup="0 dir/fifo"          # fifo
+// CMD: args="dir/empty 21" cleanup="21 -"              # directory (EISDIR)
+// CMD: args="dir/file/ 20" cleanup="20 -"              # slash (ENOTDIR)
 
-#include "wali_start.c"
-#include <fcntl.h>
-#include <string.h>
-
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_unlink")))
-long __imported_wali_unlink(const char *pathname);
-int wali_unlink(const char *p) { return (int)__imported_wali_unlink(p); }
-#else
-int wali_unlink(const char *p) {
-#ifdef SYS_unlink
-    return syscall(SYS_unlink, p);
-#else
-    return syscall(SYS_unlinkat, AT_FDCWD, p, 0);
-#endif
-}
-#endif
+#include "path_fixture.h"
 
 #ifdef WALI_TEST_WRAPPER
-#include <sys/stat.h>
-int test_setup(int argc, char **argv) {
-    if (argc < 1) return 0;
-    if (!strncmp(argv[0], "dir:", 4)) {
-        rmdir(argv[0] + 4);
-        return mkdir(argv[0] + 4, 0755);
-    }
-    int fd = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
-    return 0;
-}
 int test_cleanup(int argc, char **argv) {
-    for (int i = 0; i < argc; i++) {
-        if (!strncmp(argv[i], "dir:", 4)) rmdir(argv[i] + 4);
-        else unlink(argv[i]);
+    CHECK(argc == 2);
+    int error = ARG(0);
+    const char *removed = optional_arg(argv[1]);
+    if (removed) CHECK(missing(removed));
+    if (error) {
+        struct stat st;
+        CHECK(lstat("dir/empty", &st) == 0 && S_ISDIR(st.st_mode));
+        CHECK(same_node("dir/file", "dir/hard") && has_target("dir/subdir", "empty"));
     }
-    return 0;
+    CHECK(check_file("dir/hard", DATA, 4) == 0);
+    struct stat st;
+    CHECK(stat("dir/hard", &st) == 0);
+    return st.st_nlink != (removed && !strcmp(removed, "dir/file") ? 1 : 2);
+}
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 3);
+    const char *path = argv[1];
+    int error = ARG(2);
+    return result(wali_syscall_unlink(path)) != -error;
 }
 #endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 3) return -1;
-    const char *mode = argv[1];
-    const char *path = argv[2];
-
-    int expect_ok = !strcmp(mode, "ok");
-    long r = wali_unlink(path);
-    int success = (r == 0);
-    return (success == expect_ok) ? 0 : -1;
-}

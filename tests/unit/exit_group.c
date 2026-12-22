@@ -1,6 +1,6 @@
 // CMD: args="0"
-// CMD: args="42"
-// CMD: args="255"
+// CMD: args="42" exit=42
+// CMD: args="255" exit=255
 
 #include "wali_start.c"
 #include <string.h>
@@ -26,8 +26,8 @@ static int parse_int(const char *s) {
 }
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    if (argc < 2) return -1;
+    if (test_init_args() != 0) return 99;
+    if (argc < 2) return 99;
     int code = parse_int(argv[1]);
 
     wali_exit_group(code);

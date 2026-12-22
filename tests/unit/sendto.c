@@ -1,71 +1,58 @@
-// CMD: args="ok"
-// CMD: args="bad_fd"
-// CMD: args="bad_dest"
+// setup="fd"  args="fd length family address_size expected"
+// CMD: setup="43" args="43 5 2 16 5"     # udp (UDP, AF_INET)
+// CMD: setup="43" args="43 0 2 16 0"     # empty (UDP, AF_INET)
+// CMD: setup="49" args="49 3 0 0 3"      # connected (PAIR)
+// CMD: setup="43" args="43 1 0 0 -89"    # no_address (UDP, -EDESTADDRREQ)
+// CMD: setup="43" args="43 1 10 16 -97"  # bad_family (UDP, AF_INET6, -EAFNOSUPPORT)
+// CMD: setup="43" args="43 1 2 2 -22"    # short_addr (UDP, AF_INET, -EINVAL)
+// CMD: setup="45" args="45 1 0 0 -88"    # regular (REGULAR, -ENOTSOCK)
+// CMD: setup="-1" args="-1 1 0 0 -9"     # invalid_fd (-EBADF)
 
-#include "wali_start.c"
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <string.h>
+#include "socket_fixture.h"
 
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_sendto")))
-long __imported_wali_sendto(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen);
-__attribute__((__import_module__("wali"), __import_name__("SYS_recvfrom")))
-long __imported_wali_recvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen);
-ssize_t wali_sendto(int s, const void *b, size_t l, int f, const struct sockaddr *d, socklen_t al) { return (ssize_t)__imported_wali_sendto(s, b, l, f, d, al); }
-ssize_t wali_recvfrom(int s, void *b, size_t l, int f, struct sockaddr *sa, socklen_t *al) { return (ssize_t)__imported_wali_recvfrom(s, b, l, f, sa, al); }
+WALI_IMPORT("SYS_sendto") long send_bytes(int, const void *, size_t, int, const void *, socklen_t);
+WALI_IMPORT("SYS_recvfrom") long receive(int, void *, size_t, int, void *, socklen_t *);
 #else
-#include <sys/syscall.h>
-ssize_t wali_sendto(int s, const void *b, size_t l, int f, const struct sockaddr *d, socklen_t al) { return syscall(SYS_sendto, s, b, l, f, d, al); }
-ssize_t wali_recvfrom(int s, void *b, size_t l, int f, struct sockaddr *sa, socklen_t *al) { return syscall(SYS_recvfrom, s, b, l, f, sa, al); }
+#define send_bytes sendto
+#define receive recvfrom
 #endif
 
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ok";
-
-    if (!strcmp(mode, "bad_fd")) {
-        struct sockaddr_in d;
-        memset(&d, 0, sizeof(d));
-        d.sin_family = AF_INET;
-        d.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        d.sin_port = htons(1);
-        long r = wali_sendto(99999, "X", 1, 0, (struct sockaddr*)&d, sizeof(d));
-        return (r < 0) ? 0 : -1;
-    }
-
-    int s1 = wali_syscall_socket(AF_INET, SOCK_DGRAM, 0);
-    int s2 = wali_syscall_socket(AF_INET, SOCK_DGRAM, 0);
-    if (s1 < 0 || s2 < 0) return -1;
-    struct sockaddr_in a1, a2;
-    memset(&a1, 0, sizeof(a1)); memset(&a2, 0, sizeof(a2));
-    a1.sin_family = AF_INET; a1.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a1.sin_port = 0;
-    a2 = a1;
-    if (wali_syscall_bind(s1, &a1, sizeof(a1)) != 0) goto fail;
-    if (wali_syscall_bind(s2, &a2, sizeof(a2)) != 0) goto fail;
-    socklen_t alen = sizeof(a2);
-    if (wali_syscall_getsockname(s2, &a2, &alen) != 0) goto fail;
-
-    int ret = -1;
-    if (!strcmp(mode, "ok")) {
-        ret = (wali_sendto(s1, "HELLO", 5, 0, (struct sockaddr*)&a2, sizeof(a2)) == 5) ? 0 : -1;
-    } else if (!strcmp(mode, "bad_dest")) {
-        // Wrong family in dest sockaddr → fail.
-        struct sockaddr_in bad = a2;
-        bad.sin_family = AF_INET6;
-        long r = wali_sendto(s1, "X", 1, 0, (struct sockaddr*)&bad, sizeof(bad));
-        ret = (r < 0) ? 0 : -1;
-    }
-
-    wali_syscall_close(s1); wali_syscall_close(s2);
-    return ret;
-fail:
-    wali_syscall_close(s1); wali_syscall_close(s2);
-    return -1;
+int test_setup(int argc, char **argv) {
+    CHECK(argc == 1);
+    int fd = ARG(0);
+    if (fd == PAIR) return setup_pair(SOCK_DGRAM);
+    CHECK(setup_sockets() == 0);
+    if (fd != UDP) return 0;
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(addr);
+    CHECK(inherit_fd(socket(AF_INET, SOCK_DGRAM, 0), PEER) == 0);
+    CHECK(!bind(PEER, (void *)&addr, len) && !getsockname(PEER, (void *)&addr, &len));
+    set_numeric_arg(ntohs(addr.sin_port));
+    return 0;
 }
+#else
+int test(void) {
+    CHECK(test_init_args() == 0 && argc >= 6);
+    int fd = ARG(1);
+    int length = ARG(2);
+    int family = ARG(3);
+    int address_size = ARG(4);
+    int expected = ARG(5);
+    struct sockaddr_in addr = {.sin_family = family, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    if (fd == UDP) {
+        CHECK(argc == 7);
+        int port = numeric_arg(argv[6]);
+        CHECK(port > 0 && port <= 65535);
+        addr.sin_port = htons(port);
+    }
+    long n = result(send_bytes(fd, "A\0BCD", length, MSG_DONTWAIT,
+                               family ? (void *)&addr : NULL, address_size));
+    CHECK(n == expected);
+    if (n < 0) return 0;
+    char buf[8];
+    CHECK(receive(PEER, buf, sizeof(buf), MSG_DONTWAIT, NULL, NULL) == n);
+    return memcmp(buf, "A\0BCD", n) != 0;
+}
+#endif

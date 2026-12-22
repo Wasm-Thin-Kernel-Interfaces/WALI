@@ -1,117 +1,45 @@
-// CMD: args="ignore"
-// CMD: args="default"
-// CMD: args="query_old"
-// CMD: args="invalid_sigkill"
-// CMD: args="invalid_signum"
-// CMD: args="custom_handler"
-// CMD: args="register_unregister"
+// args="sig first second error"
+// CMD: args="12 2 0 0"   # ignore (SIGUSR2, SIG_IGN, SIG_ERR)
+// CMD: args="12 1 0 0"   # custom (SIGUSR2, SIG_ERR)
+// CMD: args="12 2 3 0"   # reset (SIGUSR2, SIG_IGN, SIG_DFL)
+// CMD: args="12 1 2 0"   # unregister (SIGUSR2, SIG_IGN)
+// CMD: args="12 2 1 0"   # replace (SIGUSR2, SIG_IGN)
+// CMD: args="9 1 0 22"   # uncatchable (SIGKILL, EINVAL)
+// CMD: args="19 2 0 22"  # unstoppable (SIGSTOP, SIG_IGN, EINVAL)
+// CMD: args="0 2 0 22"   # zero_signal (SIG_IGN, EINVAL)
+// CMD: args="65 2 0 22"  # out_of_range (SIG_IGN, EINVAL)
 
-#include "wali_start.c"
-#include <signal.h>
-#include <string.h>
+#include "test_signals.h"
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_rt_sigaction")))
-long __imported_wali_rt_sigaction(int signum, const struct sigaction *act, struct sigaction *oldact, size_t sigsetsize);
-__attribute__((__import_module__("wali"), __import_name__("SYS_kill")))
-long __imported_wali_kill(pid_t pid, int sig);
-__attribute__((__import_module__("wali"), __import_name__("SYS_getpid")))
-long __imported_wali_getpid(void);
-int wali_rt_sigaction(int signum, const struct sigaction *act, struct sigaction *oldact, size_t sigsetsize) {
-    return (int)__imported_wali_rt_sigaction(signum, act, oldact, sigsetsize);
+static volatile sig_atomic_t received;
+static void handler(int sig) { received = sig; }
+
+static handler_fn action(int id) {
+    switch (id) {
+    case 1: return handler;
+    case 2: return SIG_IGN;
+    case 3: return SIG_DFL;
+    default: return SIG_ERR;
+    }
 }
-int wali_kill(pid_t pid, int sig) { return (int)__imported_wali_kill(pid, sig); }
-pid_t wali_getpid(void) { return (pid_t)__imported_wali_getpid(); }
-#else
-#include <sys/syscall.h>
-int wali_rt_sigaction(int signum, const struct sigaction *act, struct sigaction *oldact, size_t sigsetsize) {
-    return syscall(SYS_rt_sigaction, signum, act, oldact, sigsetsize);
-}
-int wali_kill(pid_t pid, int sig) { return syscall(SYS_kill, pid, sig); }
-pid_t wali_getpid(void) { return syscall(SYS_getpid); }
-#endif
-
-static volatile sig_atomic_t handler_called = 0;
-static volatile sig_atomic_t handler_signo = 0;
-
-static void user_handler(int signo) {
-    handler_called = 1;
-    handler_signo = signo;
-}
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "ignore";
-
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-
-    if (!strcmp(mode, "ignore")) {
-        sa.sa_handler = SIG_IGN;
-        if (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        // Send signal — handler is SIG_IGN, we survive.
-        return (wali_kill(0, SIGUSR1) == 0) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int sig = ARG(1);
+    handler_fn first = action(ARG(2));
+    handler_fn second = action(ARG(3));
+    int error = ARG(4);
+    CHECK(set_handler(sig, first, NULL, 0) == -error);
+    if (error) return 0;
+    if (second != SIG_ERR) {
+        handler_fn old = NULL;
+        CHECK(set_handler(sig, second, &old, 0) == 0 && old == first);
+        if (second == SIG_DFL) {
+            CHECK(set_handler(sig, SIG_IGN, &old, 0) == 0 && old == SIG_DFL);
+            return 0;
+        }
     }
-    if (!strcmp(mode, "default")) {
-        // Set then reset to SIG_DFL. Don't actually deliver the signal.
-        sa.sa_handler = SIG_IGN;
-        if (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        sa.sa_handler = SIG_DFL;
-        return (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "query_old")) {
-        sa.sa_handler = SIG_IGN;
-        if (wali_rt_sigaction(SIGUSR2, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        struct sigaction old;
-        memset(&old, 0, sizeof(old));
-        if (wali_rt_sigaction(SIGUSR2, NULL, &old, sizeof(sigset_t)) != 0) return -1;
-        return (old.sa_handler == SIG_IGN) ? 0 : -1;
-    }
-    if (!strcmp(mode, "invalid_sigkill")) {
-        sa.sa_handler = SIG_IGN;
-        long r = wali_rt_sigaction(SIGKILL, &sa, NULL, sizeof(sigset_t));
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "invalid_signum")) {
-        sa.sa_handler = SIG_IGN;
-        long r = wali_rt_sigaction(9999, &sa, NULL, sizeof(sigset_t));
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "custom_handler")) {
-        sa.sa_handler = user_handler;
-        if (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        if (wali_kill(wali_getpid(), SIGUSR1) != 0) return -1;
-        // Force another syscall so the runtime has a chance to dispatch the
-        // pending WASM handler before we read the flag.
-        wali_kill(wali_getpid(), 0);
-        if (!handler_called) return -1;
-        if (handler_signo != SIGUSR1) return -1;
-        return 0;
-    }
-    if (!strcmp(mode, "register_unregister")) {
-        // Register custom handler, fire signal, confirm it ran.
-        sa.sa_handler = user_handler;
-        if (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        if (wali_kill(wali_getpid(), SIGUSR1) != 0) return -1;
-        wali_kill(wali_getpid(), 0);
-        if (!handler_called) return -1;
-        if (handler_signo != SIGUSR1) return -1;
-
-        // Unregister by replacing with SIG_IGN. Reset flag and confirm the
-        // user handler is no longer invoked when the signal fires again.
-        handler_called = 0;
-        handler_signo = 0;
-        sa.sa_handler = SIG_IGN;
-        if (wali_rt_sigaction(SIGUSR1, &sa, NULL, sizeof(sigset_t)) != 0) return -1;
-        if (wali_kill(wali_getpid(), SIGUSR1) != 0) return -1;
-        wali_kill(wali_getpid(), 0);
-        if (handler_called) return -1;
-        return 0;
-    }
-    return -1;
+    CHECK(fire(sig) == 0);
+    handler_fn active = second != SIG_ERR ? second : first;
+    return received != (active == handler ? sig : 0);
 }

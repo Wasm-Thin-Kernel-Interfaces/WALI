@@ -1,43 +1,40 @@
-// CMD: args="self_zero"
-// CMD: args="bad_tid"
-// CMD: args="bad_signal"
+// args="tid sig error"
+// CMD: args="1 0 0"           # exists (SELF)
+// CMD: args="1 12 0"          # blocked (SELF, SIGUSR2)
+// CMD: args="1 64 0"          # high_bit (SELF)
+// CMD: args="2147483647 0 3"  # missing (INT_MAX, ESRCH)
+// CMD: args="0 0 22"          # zero_tid (EINVAL)
+// CMD: args="-1 0 22"         # negative (EINVAL)
+// CMD: args="1 -1 22"         # negative_signal (SELF, EINVAL)
+// CMD: args="1 65 22"         # above_max (SELF, EINVAL)
 
-#include "wali_start.c"
-#include <signal.h>
-#include <string.h>
+#include "test_signals.h"
 
-#ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_tkill")))
-long __imported_wali_tkill(int tid, int sig);
-__attribute__((__import_module__("wali"), __import_name__("SYS_gettid")))
-long __imported_wali_gettid(void);
-int wali_tkill(int t, int s) { return (int)__imported_wali_tkill(t, s); }
-int wali_gettid(void) { return (int)__imported_wali_gettid(); }
-#else
-#include <sys/syscall.h>
-int wali_tkill(int t, int s) { return syscall(SYS_tkill, t, s); }
-int wali_gettid(void) { return syscall(SYS_gettid); }
-#endif
-
+enum { SELF = 1 };
 #ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
-int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "self_zero";
-
-    if (!strcmp(mode, "self_zero")) {
-        return (wali_tkill(wali_gettid(), 0) == 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "bad_tid")) {
-        long r = wali_tkill(2147483640, 0);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "bad_signal")) {
-        long r = wali_tkill(wali_gettid(), 999);
-        return (r < 0) ? 0 : -1;
-    }
-    return -1;
+int test_setup(int argc, char **argv) {
+    set_numeric_arg(syscall(SYS_gettid));
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR2);
+    sigaddset(&mask, 64);
+    return sigprocmask(SIG_BLOCK, &mask, NULL);
 }
+#else
+#ifdef __wasm__
+WALI_IMPORT("SYS_tkill") long send_thread(int, int);
+#else
+#define send_thread(...) syscall(SYS_tkill, __VA_ARGS__)
+#endif
+int test(void) {
+    CHECK(test_init_args() == 0 && argc == 5);
+    int arg_tid = ARG(1);
+    int sig = ARG(2);
+    int error = ARG(3);
+    int tid = arg_tid == SELF ? numeric_arg(argv[4]) : arg_tid;
+    CHECK(result(send_thread(tid, sig)) == -error);
+    uint64_t mask = 0;
+    CHECK(pending(&mask, 8) == 0);
+    return mask != (!error && sig ? SIG_BIT(sig) : 0);
+}
+#endif

@@ -1,35 +1,27 @@
-// CMD: args="udp"
-// CMD: args="tcp"
-// CMD: args="unix_stream"
-// CMD: args="unix_dgram"
-// CMD: args="bad_domain"
-// CMD: args="bad_type"
+// args="family type protocol error"
+// CMD: args="2 2 17 0"          # udp (AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+// CMD: args="2 1 6 0"           # tcp (AF_INET, SOCK_STREAM, IPPROTO_TCP)
+// CMD: args="1 1 0 0"           # local_stream (AF_UNIX, SOCK_STREAM)
+// CMD: args="1 2 0 0"           # local_dgram (AF_UNIX, SOCK_DGRAM)
+// CMD: args="1 5 0 0"           # seqpacket (AF_UNIX, SOCK_SEQPACKET)
+// CMD: args="2 2 6 93"          # mismatch (AF_INET, SOCK_DGRAM, IPPROTO_TCP, EPROTONOSUPPORT)
+// CMD: args="9999 1 0 97"       # bad_family (SOCK_STREAM, EAFNOSUPPORT)
+// CMD: args="2 0 0 94"          # bad_type (AF_INET, ESOCKTNOSUPPORT)
+// CMD: args="2 268435457 0 22"  # bad_flags (AF_INET, SOCK_STREAM|0x10000000, EINVAL)
 
-#include "wali_start.c"
+#include "test_args.h"
+
 #include <sys/socket.h>
-#include <string.h>
+#include <netinet/in.h>
 
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
-#endif
-
+#ifndef WALI_TEST_WRAPPER
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "udp";
-
-    int domain, type;
-    int expect_ok = 1;
-    if (!strcmp(mode, "udp"))         { domain = AF_INET;  type = SOCK_DGRAM; }
-    else if (!strcmp(mode, "tcp"))    { domain = AF_INET;  type = SOCK_STREAM; }
-    else if (!strcmp(mode, "unix_stream")) { domain = AF_UNIX; type = SOCK_STREAM; }
-    else if (!strcmp(mode, "unix_dgram"))  { domain = AF_UNIX; type = SOCK_DGRAM; }
-    else if (!strcmp(mode, "bad_domain"))  { domain = 9999; type = SOCK_STREAM; expect_ok = 0; }
-    else if (!strcmp(mode, "bad_type"))    { domain = AF_INET; type = 9999; expect_ok = 0; }
-    else return -1;
-
-    long fd = wali_syscall_socket(domain, type, 0);
-    int success = (fd >= 0);
-    if (success) wali_syscall_close((int)fd);
-    return (success == expect_ok) ? 0 : -1;
+    CHECK(test_init_args() == 0 && argc == 5);
+    int family = ARG(1);
+    int type = ARG(2);
+    int protocol = ARG(3);
+    int error = ARG(4);
+    long fd = result(wali_syscall_socket(family, type, protocol));
+    return error ? fd != -error : fd < 0;
 }
+#endif

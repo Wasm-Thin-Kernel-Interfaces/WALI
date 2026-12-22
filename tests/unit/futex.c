@@ -1,50 +1,31 @@
-// CMD: args="wrong_value"
-// CMD: args="timeout"
-// CMD: args="wake_zero"
+// args="op value nsec bits error"
+// CMD: args="0 1 1000000 0 11"      # mismatch (FUTEX_WAIT, EAGAIN)
+// CMD: args="0 0 1000000 0 110"     # timeout (FUTEX_WAIT, ETIMEDOUT)
+// CMD: args="0 0 1000000000 0 22"   # invalid_time (FUTEX_WAIT, EINVAL)
+// CMD: args="1 1 0 0 0"             # wake_idle (FUTEX_WAKE)
+// CMD: args="128 1 0 0 11"          # private (FUTEX_WAIT|FUTEX_PRIVATE_FLAG, EAGAIN)
+// CMD: args="10 1 0 0 22"           # empty_mask (FUTEX_WAKE_BITSET, EINVAL)
+// CMD: args="10 1 0 -2147483648 0"  # high_bit (FUTEX_WAKE_BITSET, INT_MIN)
+// CMD: args="9 0 1 1 110"           # past_time (FUTEX_WAIT_BITSET, ETIMEDOUT)
+// CMD: args="127 0 0 0 38"          # bad_opcode (ENOSYS)
 
-#include "wali_start.c"
-#include <linux/futex.h>
-#include <string.h>
+#include "test_args.h"
 
 #ifdef __wasm__
-__attribute__((__import_module__("wali"), __import_name__("SYS_futex")))
-long __imported_wali_futex(int *uaddr, int futex_op, int val, const struct timespec *timeout, int *uaddr2, int val3);
-int wali_futex(int *uaddr, int op, int val, const struct timespec *t, int *uaddr2, int val3) {
-    return (int)__imported_wali_futex(uaddr, op, val, t, uaddr2, val3);
-}
+WALI_IMPORT("SYS_futex") long futex_op(int *, int, int, const struct timespec *, int *, int);
 #else
-#include <sys/syscall.h>
-int wali_futex(int *uaddr, int op, int val, const struct timespec *t, int *uaddr2, int val3) {
-    return syscall(SYS_futex, uaddr, op, val, t, uaddr2, val3);
-}
-#endif
-
-#ifdef WALI_TEST_WRAPPER
-int test_setup(int argc, char **argv) { return 0; }
-int test_cleanup(int argc, char **argv) { return 0; }
+#define futex_op(...) syscall(SYS_futex, __VA_ARGS__)
 #endif
 
 int test(void) {
-    if (test_init_args() != 0) return -1;
-    const char *mode = (argc > 1) ? argv[1] : "wrong_value";
-
-    int futex_word = 0;
-    struct timespec timeout = {0, 1000000};  // 1ms
-
-    if (!strcmp(mode, "wrong_value")) {
-        // val mismatch (uaddr=0, val=1) → returns immediately with EAGAIN.
-        long r = wali_futex(&futex_word, FUTEX_WAIT, 1, &timeout, NULL, 0);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "timeout")) {
-        // val matches → blocks until 1ms timeout.
-        long r = wali_futex(&futex_word, FUTEX_WAIT, 0, &timeout, NULL, 0);
-        return (r < 0) ? 0 : -1;
-    }
-    if (!strcmp(mode, "wake_zero")) {
-        // No waiters → returns 0 (count of woken).
-        long r = wali_futex(&futex_word, FUTEX_WAKE, 1, NULL, NULL, 0);
-        return (r == 0) ? 0 : -1;
-    }
-    return -1;
+    CHECK(test_init_args() == 0 && argc == 6);
+    int op = ARG(1);
+    int value = ARG(2);
+    int nsec = ARG(3);
+    int bits = ARG(4);
+    int error = ARG(5);
+    int word = 0;
+    struct timespec timeout = {0, nsec};
+    long r = result(futex_op(&word, op, value, nsec ? &timeout : NULL, NULL, bits));
+    return r != -error || word != 0;
 }

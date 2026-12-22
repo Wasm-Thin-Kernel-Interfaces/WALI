@@ -20,17 +20,8 @@ jobs:
         with:
           submodules: false
 
-      - name: Install dependencies
-        run: sudo ./install-deps.sh
-
-      - name: Cache slim LLVM toolchain
-        uses: actions/cache@v6
-        with:
-          path: build/llvm
-          key: llvm-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains/wali.toml') }}
-
-      - name: Run quick setup (toolchains, runtime, compiler, libc)
-        run: ./quick_setup.sh
+      - uses: ./.github/actions/setup-wali
+        id: wali
 
       - name: Get Rust nightly manifest hash
         id: nightly
@@ -47,10 +38,14 @@ jobs:
             ~/.rustup/update-hashes/nightly-*
             ~/.cargo/registry
             compiler_ports/tests/rust/target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.nightly.outputs.hash }}
+          key: rust-${{ steps.wali.outputs.libc-key }}-${{ steps.nightly.outputs.hash }}
 
       - name: Install nightly with rust-src
         run: make rustc
 
       - name: Run rust target tests
         run: make -C compiler_ports/tests/rust test
+
+      - name: Remove test binaries before caching dependencies
+        working-directory: compiler_ports/tests/rust
+        run: cargo +nightly clean -p wali-rust-tests

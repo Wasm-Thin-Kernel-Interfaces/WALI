@@ -18,22 +18,10 @@ jobs:
         with:
           submodules: false
 
-      - name: Install dependencies
-        run: sudo ./install-deps.sh
+      - uses: ./.github/actions/setup-wali
 
-      - name: Cache slim LLVM toolchain
-        uses: actions/cache@v6
-        with:
-          path: build/llvm
-          key: llvm-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains/wali.toml') }}
-
-      - name: Run quick setup (toolchains, runtime, compiler, libc)
-        run: ./quick_setup.sh
-
-      - name: Build tests (native + fresh wasm)
-        run: |
-          make -C tests native
-          make -C tests rebuild-wasm
+      - name: Rebuild native and Wasm tests
+        run: make -C tests -B -j"$(nproc)" native wasm
 
       - name: Upload iwasm
         uses: actions/upload-artifact@v4

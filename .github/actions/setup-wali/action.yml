@@ -1,0 +1,93 @@
+name: Set up WALI
+description: Restore or build the WALI runtime, compiler and sysroot
+outputs:
+  libc-key:
+    description: Cache key for binaries linked against the WALI sysroot
+    value: ${{ steps.keys.outputs.libc }}
+runs:
+  using: composite
+  steps:
+    - name: Identify build inputs
+      id: keys
+      shell: bash
+      run: |
+        # Include file names and pinned commits without cloning either submodule.
+        fingerprint() {
+          git ls-tree HEAD -- "$@" | git hash-object --stdin
+        }
+        host="$ImageOS-$ImageVersion-$RUNNER_ARCH"
+        common=$(fingerprint .github/actions/setup-wali Makefile install-deps.sh toolchains/gen_toolchains.py)
+        iwasm=$(fingerprint wasm-micro-runtime)
+        libc=$(fingerprint wali-musl toolchains/wali.toml toolchains/rt_builtins)
+        echo "host=$host" >> "$GITHUB_OUTPUT"
+        echo "iwasm=$host-$common-$iwasm" >> "$GITHUB_OUTPUT"
+        echo "libc=$host-$common-$libc" >> "$GITHUB_OUTPUT"
+
+    - name: Cache iwasm
+      id: iwasm
+      uses: actions/cache@v6
+      with:
+        # iwasm is a symlink to the versioned executable.
+        path: |
+          build/wamr/iwasm/iwasm
+          build/wamr/iwasm/iwasm-*
+        key: iwasm-${{ steps.keys.outputs.iwasm }}
+
+    - name: Cache libc
+      id: libc
+      uses: actions/cache@v6
+      with:
+        path: |
+          build/sysroot
+          !build/sysroot/lib/libunwind.a
+        key: libc-${{ steps.keys.outputs.libc }}
+
+    - name: Cache build tools
+      uses: actions/cache@v6
+      with:
+        path: build/tools
+        key: tools-${{ steps.keys.outputs.host }}-${{ hashFiles('install-deps.sh') }}
+
+    - name: Install build dependencies
+      shell: bash
+      run: |
+        # Reuse standalone tools without restoring files into system directories.
+        if [[ ! -x build/tools/ninja || ! -x build/tools/wasm2wat ]] || ! command -v cmake >/dev/null; then
+          sudo ./install-deps.sh
+          mkdir -p build/tools
+          cp "$(command -v ninja)" "$(command -v wasm2wat)" build/tools/
+        fi
+        echo "$PWD/build/tools" >> "$GITHUB_PATH"
+
+    - name: Generate toolchain configs
+      shell: bash
+      run: python3 toolchains/gen_toolchains.py
+
+    - name: Build iwasm
+      if: steps.iwasm.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git submodule update --init wasm-micro-runtime
+        make iwasm
+
+    - name: Restore iwasm symlink
+      if: steps.iwasm.outputs.cache-hit == 'true'
+      shell: bash
+      run: ln -sf "$PWD/build/wamr/iwasm/iwasm" iwasm
+
+    - name: Cache slim LLVM toolchain
+      uses: actions/cache@v6
+      with:
+        path: build/llvm
+        key: llvm-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains/wali.toml') }}
+
+    - name: Set up compiler
+      shell: bash
+      run: make compiler SLIM=1
+
+    - name: Build libc
+      if: steps.libc.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git submodule update --init wali-musl
+        make libc

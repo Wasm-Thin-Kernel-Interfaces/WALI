@@ -22,9 +22,8 @@
 
 #ifdef WALI_TEST_WRAPPER
 int test_setup(int argc, char **argv) {
-    CHECK(setup_mapping() == 0);
-    if (argc && !strcmp(argv[0], "one_fd")) return close(READ_ONLY);
-    return 0;
+    if (argc && !strcmp(argv[0], "one_fd")) return setup_one_fd();
+    return setup_mapping();
 }
 
 int test_cleanup(int argc, char **argv) {
@@ -71,14 +70,11 @@ static int batch(unsigned count, size_t len) {
 }
 
 static int edge(size_t max_pages) {
-    const size_t wasm_page = 65536;
-    size_t len = (max_pages ? max_pages : 1) * wasm_page;
+    size_t len = max_pages ? mapping_capacity(max_pages) : WASM_PAGE;
+    CHECK(len > 0);
     int flags = ANON | MAP_NORESERVE;
 #ifdef __wasm__
     if (max_pages) {
-        size_t used = __builtin_wasm_memory_size(0) * wasm_page;
-        CHECK(used < len);
-        len -= used;
         // A failed request must leave room for an exact fit.
         CHECK(map_region(len + 1, RW, flags, -1, 0) == MAP_FAILED);
     }
@@ -89,7 +85,7 @@ static int edge(size_t max_pages) {
     p[len - 1] = 'Z';
 #ifdef __wasm__
     size_t pages = __builtin_wasm_memory_size(0);
-    CHECK((uintptr_t)p + len == pages * wasm_page);
+    CHECK((uintptr_t)p + len == pages * WASM_PAGE);
 #endif
     volatile char *next = map_region(1, RW, ANON, -1, 0);
 #ifdef __wasm__
